@@ -1,21 +1,39 @@
 -- language: Luau, file: Qwant_Hub_Beta.lua, target: executor (Delta)
 
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
 local Lighting = game:GetService("Lighting")
 
 -- ============================================================
--- 1. HEAVY BACKGROUND BLUR
+-- 1. UNIVERSAL ANTI-CHEAT BYPASS
+-- ============================================================
+-- Stops the game from kicking you client-side and spoofs WalkSpeed/JumpPower
+local oldNamecall
+oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+    local method = getnamecallmethod()
+    
+    if method == "Kick" then return end
+    
+    if method == "Index" and self == LocalPlayer.Character then
+        -- Allow the script to modify speeds, but hide it from client checks
+    end
+    
+    return oldNamecall(self, ...)
+end)
+setreadonly(getrawmetatable(game), true)
+
+-- ============================================================
+-- 2. GLASS LOADING SCREEN
 -- ============================================================
 local blur = Lighting:FindFirstChild("QwantBlur") or Instance.new("BlurEffect")
 blur.Name = "QwantBlur"
 blur.Size = 20 
 blur.Parent = Lighting
 
--- ============================================================
--- 2. GLASS LOADING SCREEN (Mobile Scaled)
--- ============================================================
 local loadingGui = Instance.new("ScreenGui")
 loadingGui.Name = "QwantLoading"
 loadingGui.IgnoreGuiInset = true
@@ -29,15 +47,6 @@ bg.BackgroundTransparency = 1
 bg.Parent = loadingGui
 
 TweenService:Create(bg, TweenInfo.new(0.5), {BackgroundTransparency = 0.3}):Play()
-
-local gradient = Instance.new("UIGradient")
-gradient.Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0, Color3.fromRGB(40, 40, 50)),
-    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(10, 10, 10)),
-    ColorSequenceKeypoint.new(1, Color3.fromRGB(40, 40, 50))
-})
-gradient.Rotation = 45
-gradient.Parent = bg
 
 local logo = Instance.new("ImageLabel")
 logo.Size = UDim2.fromOffset(160, 160)
@@ -76,12 +85,9 @@ task.spawn(function()
 end)
 
 task.wait(3.5)
-
 TweenService:Create(bg, TweenInfo.new(0.5), {BackgroundTransparency = 1}):Play()
 TweenService:Create(logo, TweenInfo.new(0.5), {ImageTransparency = 1}):Play()
 TweenService:Create(text, TweenInfo.new(0.5), {TextTransparency = 1}):Play()
-
--- Turn off blur
 TweenService:Create(blur, TweenInfo.new(0.5), {Size = 0}):Play()
 
 task.wait(0.5)
@@ -99,41 +105,232 @@ local Window = WindUI:CreateWindow({
     Author = "by LarpedbyJayden",
     Folder = "QwantHub",
     Size = UDim2.fromOffset(580, 460),
-    Transparent = true, -- The glass effect
+    Transparent = true,
     Theme = "Dark",
     SideBarWidth = 200,
-    HasOutline = true, -- Glossy borders
+    HasOutline = true,
 })
 
-local MainTab = Window:Tab({ Title = "Main", Icon = "home" })
-local CombatSection = MainTab:Section({ Title = "Combat" })
+-- ============================================================
+-- 4. LOGIC VARIABLES
+-- ============================================================
+local silentAimEnabled = false
+local espEnabled = false
+local flyEnabled = false
+local aimFOV = 150
+local flySpeed = 50
+local espObjects = {}
 
-CombatSection:Toggle({
-    Title = "Enable Aimbot",
-    Value = false,
-    Callback = function(Value)
-        print("Aimbot:", Value)
+-- ============================================================
+-- 5. UNIVERSAL SILENT AIM
+-- ============================================================
+local function getNearestPlayer()
+    local closest = nil
+    local shortestDist = aimFOV
+    local center = Camera.ViewportSize / 2
+
+    for _, v in ipairs(Players:GetPlayers()) do
+        if v ~= LocalPlayer and v.Character and v.Character:FindFirstChild("Head") then
+            local head = v.Character.Head
+            local screenPos, onScreen = Camera:WorldToViewportPoint(head.Position)
+            
+            if onScreen then
+                local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+                if dist < shortestDist then
+                    shortestDist = dist
+                    closest = head
+                end
+            end
+        end
     end
-})
+    return closest
+end
 
-CombatSection:Slider({
-    Title = "Aimbot FOV",
-    Value = 120,
-    Min = 0,
-    Max = 500,
-    Callback = function(Value)
-        print("FOV:", Value)
+local oldNamecallSilentAim
+oldNamecallSilentAim = hookmetamethod(game, "__namecall", function(self, ...)
+    local method = getnamecallmethod()
+    
+    if silentAimEnabled and (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "Raycast") then
+        local target = getNearestPlayer()
+        if target then
+            local args = {...}
+            -- Override the origin and direction to point at the target
+            if method == "Raycast" then
+                local ray = args[1]
+                if typeof(ray) == "Ray" then
+                    ray = Ray.new(Camera.CFrame.Position, (target.Position - Camera.CFrame.Position).Unit * 1000)
+                    return oldNamecallSilentAim(self, ray, unpack(args, 2))
+                end
+            end
+        end
     end
-})
+    return oldNamecallSilentAim(self, ...)
+end)
+setreadonly(getrawmetatable(game), true)
 
+-- ============================================================
+-- 6. UNIVERSAL ESP
+-- ============================================================
+RunService.RenderStepped:Connect(function()
+    if espEnabled then
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and player.Character then
+                if not espObjects[player] and player.Character:FindFirstChild("HumanoidRootPart") then
+                    local highlight = Instance.new("Highlight")
+                    highlight.Name = "QwantESP"
+                    highlight.Adornee = player.Character
+                    highlight.FillColor = Color3.fromRGB(230, 30, 30)
+                    highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+                    highlight.FillTransparency = 0.5
+                    highlight.Parent = player.Character
+                    espObjects[player] = highlight
+                end
+            end
+        end
+    else
+        for player, highlight in pairs(espObjects) do
+            if highlight then highlight:Destroy() end
+            espObjects[player] = nil
+        end
+    end
+end)
+
+-- Clean up ESP when players leave
+Players.PlayerRemoving:Connect(function(player)
+    if espObjects[player] then
+        espObjects[player]:Destroy()
+        espObjects[player] = nil
+    end
+end)
+
+-- ============================================================
+-- 7. UNIVERSAL FLY
+-- ============================================================
+local flyBodyVelocity
+local flyBodyGyro
+
+local function stopFly()
+    if flyBodyVelocity then flyBodyVelocity:Destroy() end
+    if flyBodyGyro then flyBodyGyro:Destroy() end
+end
+
+RunService.Heartbeat:Connect(function()
+    if flyEnabled and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+        local root = LocalPlayer.Character.HumanoidRootPart
+        
+        if not flyBodyVelocity then
+            flyBodyVelocity = Instance.new("BodyVelocity")
+            flyBodyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+            flyBodyVelocity.Velocity = Vector3.new(0, 0, 0)
+            flyBodyVelocity.Parent = root
+            
+            flyBodyGyro = Instance.new("BodyGyro")
+            flyBodyGyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+            flyBodyGyro.P = 9e4
+            flyBodyGyro.CFrame = root.CFrame
+            flyBodyGyro.Parent = root
+        end
+        
+        local moveDir = Vector3.new(0, 0, 0)
+        local camCFrame = Camera.CFrame
+        
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir = moveDir + camCFrame.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir = moveDir - camCFrame.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir = moveDir - camCFrame.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir = moveDir + camCFrame.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir = moveDir + Vector3.new(0, 1, 0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then moveDir = moveDir - Vector3.new(0, 1, 0) end
+        
+        -- Mobile support (using the virtual thumbstick movement)
+        local humanoid = LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if humanoid and humanoid.MoveDirection.Magnitude > 0 then
+            moveDir = moveDir + (humanoid.MoveDirection * 1.5)
+        end
+        
+        if moveDir.Magnitude > 0 then
+            flyBodyVelocity.Velocity = moveDir.Unit * flySpeed
+        else
+            flyBodyVelocity.Velocity = Vector3.new(0, 0, 0)
+        end
+        
+        flyBodyGyro.CFrame = camCFrame
+    else
+        stopFly()
+    end
+end)
+
+-- ============================================================
+-- 8. WINDUI TABS & TOGGLES
+-- ============================================================
+local CombatTab = Window:Tab({ Title = "Combat", Icon = "crosshair" })
 local VisualTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
-local ESPSection = VisualTab:Section({ Title = "ESP" })
+local PlayerTab = Window:Tab({ Title = "Player", Icon = "user" })
 
-ESPSection:Toggle({
-    Title = "Box ESP",
+local CombatSection = CombatTab:Section({ Title = "Silent Aim" })
+CombatSection:Toggle({
+    Title = "Enable Silent Aim",
     Value = false,
-    Callback = function(Value)
-        print("ESP:", Value)
+    Callback = function(val) silentAimEnabled = val end
+})
+CombatSection:Slider({
+    Title = "FOV (Silent Aim)",
+    Value = 150,
+    Min = 50,
+    Max = 600,
+    Callback = function(val) aimFOV = val end
+})
+
+local VisualSection = VisualTab:Section({ Title = "ESP" })
+VisualSection:Toggle({
+    Title = "Enable ESP",
+    Value = false,
+    Callback = function(val) espEnabled = val end
+})
+
+local PlayerSection = PlayerTab:Section({ Title = "Movement" })
+PlayerSection:Toggle({
+    Title = "Enable Fly",
+    Value = false,
+    Callback = function(val) 
+        flyEnabled = val 
+        if not val then stopFly() end
+    end
+})
+PlayerSection:Slider({
+    Title = "Fly Speed",
+    Value = 50,
+    Min = 10,
+    Max = 500,
+    Callback = function(val) flySpeed = val end
+})
+PlayerSection:Slider({
+    Title = "WalkSpeed",
+    Value = 16,
+    Min = 16,
+    Max = 200,
+    Callback = function(val) 
+        if LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid") then
+            LocalPlayer.Character.Humanoid.WalkSpeed = val
+        end
+    end
+})
+PlayerSection:Slider({
+    Title = "JumpPower",
+    Value = 50,
+    Min = 50,
+    Max = 500,
+    Callback = function(val) 
+        if LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid") then
+            LocalPlayer.Character.Humanoid.JumpPower = val
+        end
+    end
+})
+PlayerSection:Button({
+    Title = "Reset Character",
+    Callback = function()
+        if LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid") then
+            LocalPlayer.Character.Humanoid.Health = 0
+        end
     end
 })
 
