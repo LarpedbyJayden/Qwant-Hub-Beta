@@ -87,18 +87,9 @@ local function getRoot(model)
 	return (root and root:IsA("BasePart")) and root or nil
 end
 
-local function getRealName()
-	return LocalPlayer.Name
-end
-
-local function getRealDisplayName()
-	return LocalPlayer.DisplayName
-end
-
-local function getSpoofedHandle()
-	local rawUser = (State.SpoofUsername and State.SpoofName ~= "" and State.SpoofName) or LocalPlayer.Name
-	local cleanUser = string.gsub(rawUser, "^@", "")
-	return "@" .. cleanUser
+local function getCleanSpoofHandle()
+	local raw = (State.SpoofUsername and State.SpoofName ~= "" and State.SpoofName) or LocalPlayer.Name
+	return "@" .. string.gsub(raw, "^@", "")
 end
 
 local function getSpoofedDisplay()
@@ -228,45 +219,58 @@ local function computeAiAimPoint(part, rootPart, cam)
 	return part.Position + (vel * leadTime) + microSway
 end
 
-local function syncClientIdentityUi()
+local function applyDexStyleClientSpoof()
 	if isUnloaded then
 		return
 	end
-	local realUser = getRealName()
-	local realDisp = getRealDisplayName()
-	local handle = getSpoofedHandle()
-	local dispText = getSpoofedDisplay()
+	local realUser = LocalPlayer.Name
+	local realDisp = LocalPlayer.DisplayName
+	local handle = getCleanSpoofHandle()
+	local finalDisp = getSpoofedDisplay()
 
-	local function scanGui(rootGui)
-		if not rootGui then
-			return
+	local roots = {}
+	pcall(function()
+		local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		if pg then
+			table.insert(roots, pg)
 		end
-		for _, obj in ipairs(rootGui:GetDescendants()) do
-			if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-				if obj.Name == "QwantVerifiedOverhead" then
+	end)
+	pcall(function()
+		local cg = game:GetService("CoreGui")
+		if cg then
+			table.insert(roots, cg)
+		end
+	end)
+
+	for _, root in ipairs(roots) do
+		pcall(function()
+			for _, desc in ipairs(root:GetDescendants()) do
+				if desc.Name == "QwantVerifiedOverhead" then
 					continue
 				end
-				local txt = obj.Text
-				if State.SpoofUsername then
-					if txt == "@" .. realUser or txt == realUser then
-						obj.Text = handle
-					elseif txt == realDisp then
-						obj.Text = dispText
-					end
-				end
-				if State.SpoofVerified and string.find(txt, realUser, 1, true) and not string.find(txt, VERIFIED_GLYPH, 1, true) then
-					obj.Text = txt .. " " .. VERIFIED_GLYPH
+				if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+					pcall(function()
+						local t = desc.Text
+						if State.SpoofUsername and (t == realUser or t == "@" .. realUser) then
+							desc.Text = handle
+						elseif State.SpoofUsername and t == realDisp then
+							desc.Text = finalDisp
+						elseif State.SpoofVerified and string.find(t, realUser, 1, true) and not string.find(t, VERIFIED_GLYPH, 1, true) then
+							desc.Text = t .. " " .. VERIFIED_GLYPH
+						end
+					end)
+				elseif desc:IsA("StringValue") and State.SpoofUsername then
+					pcall(function()
+						if desc.Value == realUser or desc.Value == "@" .. realUser then
+							desc.Value = string.gsub(handle, "^@", "")
+						elseif desc.Value == realDisp then
+							desc.Value = finalDisp
+						end
+					end)
 				end
 			end
-		end
+		end)
 	end
-
-	pcall(function()
-		scanGui(LocalPlayer:FindFirstChildOfClass("PlayerGui"))
-	end)
-	pcall(function()
-		scanGui(game:GetService("CoreGui"))
-	end)
 end
 
 local function applyLocalAvatarSpoof(character)
@@ -327,7 +331,7 @@ local function syncVerifiedBadge(character)
 			lbl.Text = getSpoofedDisplay()
 		end
 	end
-	syncClientIdentityUi()
+	applyDexStyleClientSpoof()
 end
 
 local telemetryPatterns = {
@@ -363,7 +367,7 @@ pcall(function()
 		if self == LocalPlayer then
 			if State.SpoofUsername then
 				if key == "Name" then
-					return getSpoofedHandle()
+					return getCleanSpoofHandle()
 				elseif key == "DisplayName" then
 					return getSpoofedDisplay()
 				elseif key == "UserId" then
@@ -753,12 +757,12 @@ trackConn(LocalPlayer.CharacterAdded:Connect(function(char)
 	end
 end))
 
-trackConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+trackConn(UserInputService.InputBegan:Connect(function(input)
 	if isUnloaded then
 		return
 	end
 	if input.KeyCode == Enum.KeyCode.Escape then
-		task.delay(0.15, syncClientIdentityUi)
+		task.delay(0.15, applyDexStyleClientSpoof)
 	end
 end))
 
@@ -899,13 +903,14 @@ trackConn(RunService.RenderStepped:Connect(function()
 						box.Color = Color3.fromRGB(255, 60, 60)
 						boxObjects[plr] = box
 					end
+					local centerPos, centerOn = cam:WorldToViewportPoint(root.Position)
 					local topPos, topOn = cam:WorldToViewportPoint(root.Position + Vector3.new(0, 2.8, 0))
 					local botPos, botOn = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 3.2, 0))
-					if (topOn or botOn) and topPos.Z > 0 and botPos.Z > 0 then
+					if centerOn and (topOn or botOn) and topPos.Z > 0 and botPos.Z > 0 then
 						local h = math.max(12, math.abs(botPos.Y - topPos.Y))
 						local w = h * 0.58
 						box.Size = Vector2.new(w, h)
-						box.Position = Vector2.new(rootPosX(cam, root) - (w * 0.5), math.min(topPos.Y, botPos.Y))
+						box.Position = Vector2.new(centerPos.X - (w * 0.5), math.min(topPos.Y, botPos.Y))
 						box.Visible = true
 					else
 						box.Visible = false
@@ -945,11 +950,6 @@ trackConn(RunService.RenderStepped:Connect(function()
 		end
 	end
 end))
-
-function rootPosX(cam, root)
-	local centerPos = cam:WorldToViewportPoint(root.Position)
-	return centerPos.X
-end
 
 trackConn(RunService.Heartbeat:Connect(function()
 	if isUnloaded then
@@ -1165,7 +1165,7 @@ PlayerSection:Slider({ Title = "JumpPower", Step = 1, Value = { Min = 50, Max = 
 
 local SpoofIdSec = SpooferTab:Section({ Title = "Username, Avatar & Verified" })
 SpoofIdSec:Toggle({ Title = "Spoof Username & ID", Default = State.SpoofUsername, Callback = function(v) State.SpoofUsername = v; syncVerifiedBadge(LocalPlayer.Character) end })
-SpoofIdSec:Input({ Title = "Spoof Username", Value = State.SpoofName, Callback = function(v) if v and #v > 0 then State.SpoofName = v; syncClientIdentityUi() end end })
+SpoofIdSec:Input({ Title = "Spoof Username", Value = State.SpoofName, Callback = function(v) if v and #v > 0 then State.SpoofName = v; applyDexStyleClientSpoof() end end })
 SpoofIdSec:Input({ Title = "Spoof DisplayName", Value = State.SpoofDisplayName, Callback = function(v) if v then State.SpoofDisplayName = v; syncVerifiedBadge(LocalPlayer.Character) end end })
 SpoofIdSec:Input({ Title = "Spoof UserId", Value = tostring(State.SpoofUserId), Callback = function(v) local n = tonumber(v); if n then State.SpoofUserId = n end end })
 SpoofIdSec:Toggle({ Title = "Spoof Verified Badge", Default = State.SpoofVerified, Callback = function(v) State.SpoofVerified = v; syncVerifiedBadge(LocalPlayer.Character) end })
