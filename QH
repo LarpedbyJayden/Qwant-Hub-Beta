@@ -10,11 +10,11 @@ local Lighting = game:GetService("Lighting")
 -- ============================================================
 local blur = Lighting:FindFirstChild("QwantBlur") or Instance.new("BlurEffect")
 blur.Name = "QwantBlur"
-blur.Size = 20 -- Heavy blur
+blur.Size = 20 
 blur.Parent = Lighting
 
 -- ============================================================
--- 2. GLASS LOADING SCREEN
+-- 2. GLASS LOADING SCREEN (Mobile Scaled)
 -- ============================================================
 local loadingGui = Instance.new("ScreenGui")
 loadingGui.Name = "QwantLoading"
@@ -25,13 +25,11 @@ loadingGui.Parent = game:GetService("CoreGui")
 local bg = Instance.new("Frame")
 bg.Size = UDim2.new(1, 0, 1, 0)
 bg.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
-bg.BackgroundTransparency = 1 -- Start invisible
+bg.BackgroundTransparency = 1
 bg.Parent = loadingGui
 
--- Fade to glass
 TweenService:Create(bg, TweenInfo.new(0.5), {BackgroundTransparency = 0.3}):Play()
 
--- Light Beam Gradient
 local gradient = Instance.new("UIGradient")
 gradient.Color = ColorSequence.new({
     ColorSequenceKeypoint.new(0, Color3.fromRGB(40, 40, 50)),
@@ -41,26 +39,23 @@ gradient.Color = ColorSequence.new({
 gradient.Rotation = 45
 gradient.Parent = bg
 
--- QWANT LOGO
 local logo = Instance.new("ImageLabel")
-logo.Size = UDim2.fromOffset(250, 250)
+logo.Size = UDim2.fromOffset(160, 160)
 logo.Position = UDim2.new(0.5, 0, 0.4, 0)
 logo.AnchorPoint = Vector2.new(0.5, 0.5)
 logo.BackgroundTransparency = 1
-logo.Image = "rbxassetid://101226276621856" -- YOUR CORRECT IMAGE ID
+logo.Image = "rbxassetid://101226276621856" 
 logo.ImageTransparency = 1
 logo.Parent = bg
 
--- Fade in Logo
 TweenService:Create(logo, TweenInfo.new(0.8), {ImageTransparency = 0}):Play()
 
--- Welcome Text
 local text = Instance.new("TextLabel")
-text.Size = UDim2.new(1, 0, 0, 40)
-text.Position = UDim2.new(0, 0, 0.65, 10)
+text.Size = UDim2.new(1, 0, 0, 30)
+text.Position = UDim2.new(0, 0, 0.6, 10)
 text.BackgroundTransparency = 1
 text.Font = Enum.Font.GothamMedium
-text.TextSize = 24
+text.TextSize = 18
 text.TextColor3 = Color3.fromRGB(200, 200, 200)
 text.Text = "Welcome To Qwant, " .. LocalPlayer.Name
 text.TextTransparency = 1
@@ -68,7 +63,6 @@ text.Parent = bg
 
 TweenService:Create(text, TweenInfo.new(0.8), {TextTransparency = 0}):Play()
 
--- Glowing Light Effect
 task.spawn(function()
     local isRed = true
     while loadingGui.Parent do
@@ -81,52 +75,66 @@ task.spawn(function()
     end
 end)
 
--- Hold for 4 seconds
-task.wait(4)
+task.wait(3.5)
 
--- Fade out
 TweenService:Create(bg, TweenInfo.new(0.5), {BackgroundTransparency = 1}):Play()
 TweenService:Create(logo, TweenInfo.new(0.5), {ImageTransparency = 1}):Play()
 TweenService:Create(text, TweenInfo.new(0.5), {TextTransparency = 1}):Play()
 
+-- Turn off blur
+TweenService:Create(blur, TweenInfo.new(0.5), {Size = 0}):Play()
+
 task.wait(0.5)
 loadingGui:Destroy()
+blur:Destroy()
 
 -- ============================================================
--- 3. EVEN BETTER UI (Fluent)
+-- 3. WINDUI (Heavy Glossy Glass)
 -- ============================================================
-local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
+local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 
-local Window = Fluent:CreateWindow({
+local Window = WindUI:CreateWindow({
     Title = "Qwant Hub Beta",
-    SubTitle = "by LarpedbyJayden",
-    TabWidth = 160,
+    Icon = "star", 
+    Author = "by LarpedbyJayden",
+    Folder = "QwantHub",
     Size = UDim2.fromOffset(580, 460),
-    Acrylic = true, 
+    Transparent = true, -- The glass effect
     Theme = "Dark",
-    MinimizeKey = Enum.KeyCode.LeftControl
+    SideBarWidth = 200,
+    HasOutline = true, -- Glossy borders
 })
 
-local Tabs = {
-    Main = Window:AddTab({ Title = "Main", Icon = "home" }),
-    Visuals = Window:AddTab({ Title = "Visuals", Icon = "eye" }),
-}
+local MainTab = Window:Tab({ Title = "Main", Icon = "home" })
+local CombatSection = MainTab:Section({ Title = "Combat" })
 
-local MainTab = Tabs.Main
-MainTab:AddSection("Combat")
-MainTab:AddToggle("Aimbot", {
+CombatSection:Toggle({
     Title = "Enable Aimbot",
-    Default = false,
-    Callback = function(Value) print("Aimbot:", Value) end
+    Value = false,
+    Callback = function(Value)
+        print("Aimbot:", Value)
+    end
 })
 
-MainTab:AddSlider("FOV", {
+CombatSection:Slider({
     Title = "Aimbot FOV",
-    Default = 120,
+    Value = 120,
     Min = 0,
     Max = 500,
-    Rounding = 0,
-    Callback = function(Value) print("FOV:", Value) end
+    Callback = function(Value)
+        print("FOV:", Value)
+    end
+})
+
+local VisualTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
+local ESPSection = VisualTab:Section({ Title = "ESP" })
+
+ESPSection:Toggle({
+    Title = "Box ESP",
+    Value = false,
+    Callback = function(Value)
+        print("ESP:", Value)
+    end
 })
 
 Window:SelectTab(1)
