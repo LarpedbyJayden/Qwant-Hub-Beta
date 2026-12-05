@@ -1,104 +1,131 @@
--- 1. Load Velvet
-local Velvet = loadstring(game:HttpGet("https://raw.githubusercontent.com/DexCodeSX/Velvet/main/Library.lua"))()
+-- language: Luau, file: Qwant_Hub_Beta.lua, target: executor (Delta)
 
--- 2. Create the Window
-local Window = Velvet:CreateWindow({
-    Title = "Qwant Hub Beta",
-    Subtitle = "by LarpedbyJayden",
-    Size = UDim2.fromOffset(580, 460),
-})
-
--- 3. Create Tabs (So it's not empty)
-local MainTab = Window:CreateTab("Main", 4483362458)
-local VisualsTab = Window:CreateTab("Visuals", 4483362458)
-
--- 4. Add Content
-MainTab:CreateSection("Combat")
-MainTab:CreateToggle({
-    Name = "Aimbot",
-    CurrentValue = false,
-    Flag = "Aimbot_Enabled",
-    Callback = function(Value) print("Aimbot:", Value) end,
-})
-MainTab:CreateSlider({
-    Name = "FOV",
-    Range = {0, 500},
-    Increment = 1,
-    Suffix = "px",
-    CurrentValue = 120,
-    Flag = "Aimbot_FOV",
-    Callback = function(Value) print("FOV:", Value) end,
-})
-
-VisualsTab:CreateSection("ESP")
-VisualsTab:CreateToggle({
-    Name = "Box ESP",
-    CurrentValue = false,
-    Flag = "BoxESP_Enabled",
-    Callback = function(Value) print("ESP:", Value) end,
-})
-
--- 5. APPLE GLASS INJECTION
--- Wait for the UI to fully build
-task.wait(0.5)
-
-local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
-local CoreGui = game:GetService("CoreGui")
+local LocalPlayer = Players.LocalPlayer
 
--- Add the Blur Effect
-local blur = Lighting:FindFirstChild("QwantBlur") or Instance.new("BlurEffect")
-blur.Name = "QwantBlur"
-blur.Size = 0
-blur.Parent = Lighting
-TweenService:Create(blur, TweenInfo.new(0.5), {Size = 15}):Play()
+-- ============================================================
+-- 1. BUILD LOADING SCREEN
+-- ============================================================
+local loadingGui = Instance.new("ScreenGui")
+loadingGui.Name = "QwantLoading"
+loadingGui.IgnoreGuiInset = true
+loadingGui.DisplayOrder = 999
+loadingGui.Parent = game:GetService("CoreGui")
 
--- Find the Velvet ScreenGui
-local QwantGui
-for _, gui in pairs(CoreGui:GetChildren()) do
-    if gui:IsA("ScreenGui") and (gui.Name == "Qwant Hub Beta" or gui.Name:lower():find("velvet")) then
-        QwantGui = gui
-        break
+local bg = Instance.new("Frame")
+bg.Size = UDim2.new(1, 0, 1, 0)
+bg.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+bg.BackgroundTransparency = 1
+bg.Parent = loadingGui
+
+TweenService:Create(bg, TweenInfo.new(0.5), {BackgroundTransparency = 0.1}):Play()
+
+-- YOUR LOGO
+local logo = Instance.new("ImageLabel")
+logo.Size = UDim2.fromOffset(250, 250)
+logo.Position = UDim2.new(0.5, 0, 0.4, 0)
+logo.AnchorPoint = Vector2.new(0.5, 0.5)
+logo.BackgroundTransparency = 1
+logo.Image = "rbxassetid://108723535933054"
+logo.ImageTransparency = 1
+logo.Parent = bg
+
+-- Welcome Text
+local text = Instance.new("TextLabel")
+text.Size = UDim2.new(1, 0, 0, 40)
+text.Position = UDim2.new(0, 0, 0.6, 10)
+text.BackgroundTransparency = 1
+text.Font = Enum.Font.GothamBold
+text.TextSize = 28
+text.TextColor3 = Color3.fromRGB(255, 255, 255)
+text.Text = "Welcome To Qwant " .. LocalPlayer.Name
+text.TextTransparency = 1
+text.Parent = bg
+
+-- Glowing Stroke
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(230, 30, 30)
+stroke.Thickness = 1
+stroke.Transparency = 1
+stroke.Parent = text
+
+TweenService:Create(logo, TweenInfo.new(0.8), {ImageTransparency = 0}):Play()
+TweenService:Create(text, TweenInfo.new(0.8), {TextTransparency = 0}):Play()
+
+-- Glow Pulse Loop
+task.spawn(function()
+    local isRed = true
+    while loadingGui.Parent do
+        local targetColor = isRed and Color3.fromRGB(230, 30, 30) or Color3.fromRGB(30, 100, 230)
+        TweenService:Create(stroke, TweenInfo.new(1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
+            Transparency = 0.2,
+            Thickness = 3,
+            Color = targetColor
+        }):Play()
+        task.wait(1)
+        TweenService:Create(stroke, TweenInfo.new(1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
+            Transparency = 0.8,
+            Thickness = 1,
+            Color = targetColor
+        }):Play()
+        task.wait(1)
+        isRed = not isRed
     end
-end
+end)
 
-if QwantGui then
-    -- Apply Glass to all background frames
-    for _, obj in pairs(QwantGui:GetDescendants()) do
-        if obj:IsA("Frame") or obj:IsA("TextButton") then
-            -- Only target main backgrounds
-            if obj.BackgroundTransparency < 1 and obj.Size.X.Scale > 0.1 then
-                obj.BackgroundTransparency = 0.4 -- Apple Glass transparency
-                
-                -- Add a subtle iridescent gradient
-                if not obj:FindFirstChild("GlassGradient") then
-                    local grad = Instance.new("UIGradient")
-                    grad.Name = "GlassGradient"
-                    grad.Color = ColorSequence.new({
-                        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-                        ColorSequenceKeypoint.new(1, Color3.fromRGB(180, 200, 255))
-                    })
-                    grad.Transparency = NumberSequence.new({
-                        NumberSequenceKeypoint.new(0, 0.8),
-                        NumberSequenceKeypoint.new(1, 0.95)
-                    })
-                    grad.Rotation = 45
-                    grad.Parent = obj
-                end
-                
-                -- Add a crisp white border
-                if not obj:FindFirstChild("GlassStroke") then
-                    local stroke = Instance.new("UIStroke")
-                    stroke.Name = "GlassStroke"
-                    stroke.Color = Color3.fromRGB(255, 255, 255)
-                    stroke.Transparency = 0.7
-                    stroke.Thickness = 1
-                    stroke.Parent = obj
-                end
-            end
-        end
+-- ============================================================
+-- 2. WAIT AND FADE OUT
+-- ============================================================
+task.wait(3.5) 
+
+TweenService:Create(bg, TweenInfo.new(0.5), {BackgroundTransparency = 1}):Play()
+TweenService:Create(logo, TweenInfo.new(0.5), {ImageTransparency = 1}):Play()
+TweenService:Create(text, TweenInfo.new(0.5), {TextTransparency = 1}):Play()
+TweenService:Create(stroke, TweenInfo.new(0.5), {Transparency = 1}):Play()
+
+task.wait(0.5)
+loadingGui:Destroy()
+
+-- ============================================================
+-- 3. LOAD FLUENT UI (Built-in Glass)
+-- ============================================================
+local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
+
+local Window = Fluent:CreateWindow({
+    Title = "Qwant Hub Beta",
+    SubTitle = "by LarpedbyJayden",
+    TabWidth = 160,
+    Size = UDim2.fromOffset(580, 460),
+    Acrylic = true, 
+    Theme = "Dark",
+    MinimizeKey = Enum.KeyCode.LeftControl
+})
+
+local Tabs = {
+    Main = Window:AddTab({ Title = "Main", Icon = "home" }),
+    Visuals = Window:AddTab({ Title = "Visuals", Icon = "eye" }),
+}
+
+local MainTab = Tabs.Main
+MainTab:AddSection("Combat")
+MainTab:AddToggle("Aimbot", {
+    Title = "Enable Aimbot",
+    Default = false,
+    Callback = function(Value)
+        print("Aimbot:", Value)
     end
-    print("[Qwant] Apple Glass applied successfully.")
-else
-    warn("[Qwant] Could not find the Velvet GUI to apply glass effect.")
-end
+})
+
+MainTab:AddSlider("FOV", {
+    Title = "Aimbot FOV",
+    Default = 120,
+    Min = 0,
+    Max = 500,
+    Rounding = 0,
+    Callback = function(Value)
+        print("FOV:", Value)
+    end
+})
+
+Window:SelectTab(1)
