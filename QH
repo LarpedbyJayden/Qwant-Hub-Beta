@@ -9,22 +9,16 @@ local Camera = workspace.CurrentCamera
 local Lighting = game:GetService("Lighting")
 
 -- ============================================================
--- 1. UNIVERSAL ANTI-CHEAT BYPASS
+-- 1. UNIVERSAL ANTI-CHEAT BYPASS (Error Protected)
 -- ============================================================
--- Stops the game from kicking you client-side and spoofs WalkSpeed/JumpPower
-local oldNamecall
-oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-    local method = getnamecallmethod()
-    
-    if method == "Kick" then return end
-    
-    if method == "Index" and self == LocalPlayer.Character then
-        -- Allow the script to modify speeds, but hide it from client checks
-    end
-    
-    return oldNamecall(self, ...)
+pcall(function()
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if method == "Kick" then return end
+        return oldNamecall(self, ...)
+    end)
 end)
-setreadonly(getrawmetatable(game), true)
 
 -- ============================================================
 -- 2. GLASS LOADING SCREEN
@@ -95,7 +89,7 @@ loadingGui:Destroy()
 blur:Destroy()
 
 -- ============================================================
--- 3. WINDUI (Heavy Glossy Glass)
+-- 3. WINDUI
 -- ============================================================
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 
@@ -112,7 +106,7 @@ local Window = WindUI:CreateWindow({
 })
 
 -- ============================================================
--- 4. LOGIC VARIABLES
+-- 4. LOGIC
 -- ============================================================
 local silentAimEnabled = false
 local espEnabled = false
@@ -122,54 +116,46 @@ local flySpeed = 50
 local espObjects = {}
 
 -- ============================================================
--- 5. UNIVERSAL SILENT AIM
+-- 5. SILENT AIM (Error Protected)
 -- ============================================================
-local function getNearestPlayer()
-    local closest = nil
-    local shortestDist = aimFOV
-    local center = Camera.ViewportSize / 2
-
-    for _, v in ipairs(Players:GetPlayers()) do
-        if v ~= LocalPlayer and v.Character and v.Character:FindFirstChild("Head") then
-            local head = v.Character.Head
-            local screenPos, onScreen = Camera:WorldToViewportPoint(head.Position)
-            
-            if onScreen then
-                local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
-                if dist < shortestDist then
-                    shortestDist = dist
-                    closest = head
-                end
-            end
-        end
-    end
-    return closest
-end
-
-local oldNamecallSilentAim
-oldNamecallSilentAim = hookmetamethod(game, "__namecall", function(self, ...)
-    local method = getnamecallmethod()
-    
-    if silentAimEnabled and (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "Raycast") then
-        local target = getNearestPlayer()
-        if target then
+pcall(function()
+    local oldNamecallSilentAim
+    oldNamecallSilentAim = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if silentAimEnabled and (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList") then
             local args = {...}
-            -- Override the origin and direction to point at the target
-            if method == "Raycast" then
-                local ray = args[1]
-                if typeof(ray) == "Ray" then
-                    ray = Ray.new(Camera.CFrame.Position, (target.Position - Camera.CFrame.Position).Unit * 1000)
+            local ray = args[1]
+            if typeof(ray) == "Ray" then
+                local closest = nil
+                local shortestDist = aimFOV
+                local center = Camera.ViewportSize / 2
+                
+                for _, v in ipairs(Players:GetPlayers()) do
+                    if v ~= LocalPlayer and v.Character and v.Character:FindFirstChild("Head") then
+                        local head = v.Character.Head
+                        local screenPos, onScreen = Camera:WorldToViewportPoint(head.Position)
+                        if onScreen then
+                            local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+                            if dist < shortestDist then
+                                shortestDist = dist
+                                closest = head
+                            end
+                        end
+                    end
+                end
+                
+                if closest then
+                    ray = Ray.new(Camera.CFrame.Position, (closest.Position - Camera.CFrame.Position).Unit * 1000)
                     return oldNamecallSilentAim(self, ray, unpack(args, 2))
                 end
             end
         end
-    end
-    return oldNamecallSilentAim(self, ...)
+        return oldNamecallSilentAim(self, ...)
+    end)
 end)
-setreadonly(getrawmetatable(game), true)
 
 -- ============================================================
--- 6. UNIVERSAL ESP
+-- 6. ESP
 -- ============================================================
 RunService.RenderStepped:Connect(function()
     if espEnabled then
@@ -195,16 +181,8 @@ RunService.RenderStepped:Connect(function()
     end
 end)
 
--- Clean up ESP when players leave
-Players.PlayerRemoving:Connect(function(player)
-    if espObjects[player] then
-        espObjects[player]:Destroy()
-        espObjects[player] = nil
-    end
-end)
-
 -- ============================================================
--- 7. UNIVERSAL FLY
+-- 7. FLY
 -- ============================================================
 local flyBodyVelocity
 local flyBodyGyro
@@ -212,6 +190,8 @@ local flyBodyGyro
 local function stopFly()
     if flyBodyVelocity then flyBodyVelocity:Destroy() end
     if flyBodyGyro then flyBodyGyro:Destroy() end
+    flyBodyVelocity = nil
+    flyBodyGyro = nil
 end
 
 RunService.Heartbeat:Connect(function()
@@ -221,13 +201,11 @@ RunService.Heartbeat:Connect(function()
         if not flyBodyVelocity then
             flyBodyVelocity = Instance.new("BodyVelocity")
             flyBodyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-            flyBodyVelocity.Velocity = Vector3.new(0, 0, 0)
             flyBodyVelocity.Parent = root
             
             flyBodyGyro = Instance.new("BodyGyro")
             flyBodyGyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
             flyBodyGyro.P = 9e4
-            flyBodyGyro.CFrame = root.CFrame
             flyBodyGyro.Parent = root
         end
         
@@ -241,7 +219,6 @@ RunService.Heartbeat:Connect(function()
         if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir = moveDir + Vector3.new(0, 1, 0) end
         if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then moveDir = moveDir - Vector3.new(0, 1, 0) end
         
-        -- Mobile support (using the virtual thumbstick movement)
         local humanoid = LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
         if humanoid and humanoid.MoveDirection.Magnitude > 0 then
             moveDir = moveDir + (humanoid.MoveDirection * 1.5)
@@ -260,7 +237,7 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- 8. WINDUI TABS & TOGGLES
+-- 8. UI TABS (Fixed)
 -- ============================================================
 local CombatTab = Window:Tab({ Title = "Combat", Icon = "crosshair" })
 local VisualTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
