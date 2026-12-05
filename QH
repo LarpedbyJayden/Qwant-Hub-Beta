@@ -1,1 +1,38 @@
+-- Load the library
 local Velvet = loadstring(game:HttpGet("https://raw.githubusercontent.com/DexCodeSX/Velvet/main/Library.lua"))()
+
+-- Create the Window
+local Window = Velvet:CreateWindow({
+    Title = "Qwant Hub Beta",
+    Subtitle = "by LarpedbyJayden",
+    Size = UDim2.fromOffset(580, 460),
+})
+
+-- Create a Tab
+local MainTab = Window:CreateTab("Main", 4483362458) -- The number is a default icon ID
+
+-- Create a Section (optional, groups things visually)
+local Section = MainTab:CreateSection("Combat")
+
+-- Create a Toggle
+MainTab:CreateToggle({
+    Name = "Aimbot",
+    CurrentValue = false,
+    Flag = "Aimbot_Enabled",
+    Callback = function(Value)
+        print("Aimbot is now:", Value)
+    end,
+})
+
+-- Create a Slider
+MainTab:CreateSlider({
+    Name = "FOV",
+    Range = {0, 500},
+    Increment = 1,
+    Suffix = "px",
+    CurrentValue = 120,
+    Flag = "Aimbot_FOV",
+    Callback = function(Value)
+        print("FOV changed to:", Value)
+    end,
+})
