@@ -3,6 +3,7 @@
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local LocalPlayer = Players.LocalPlayer
+local Lighting = game:GetService("Lighting")
 
 -- ============================================================
 -- 1. BUILD LOADING SCREEN
@@ -15,19 +16,20 @@ loadingGui.Parent = game:GetService("CoreGui")
 
 local bg = Instance.new("Frame")
 bg.Size = UDim2.new(1, 0, 1, 0)
-bg.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+bg.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
 bg.BackgroundTransparency = 1
 bg.Parent = loadingGui
 
-TweenService:Create(bg, TweenInfo.new(0.5), {BackgroundTransparency = 0.1}):Play()
+-- Fade in the black background
+TweenService:Create(bg, TweenInfo.new(0.5), {BackgroundTransparency = 0}):Play()
 
--- YOUR LOGO
+-- YOUR LOGO (Using the Image ID, not the Decal ID)
 local logo = Instance.new("ImageLabel")
 logo.Size = UDim2.fromOffset(250, 250)
 logo.Position = UDim2.new(0.5, 0, 0.4, 0)
 logo.AnchorPoint = Vector2.new(0.5, 0.5)
 logo.BackgroundTransparency = 1
-logo.Image = "rbxassetid://108723535933054"
+logo.Image = "rbxassetid://108723535933053" -- Fixed: Decal ID minus 1
 logo.ImageTransparency = 1
 logo.Parent = bg
 
@@ -45,40 +47,36 @@ text.Parent = bg
 
 -- Glowing Stroke
 local stroke = Instance.new("UIStroke")
-stroke.Color = Color3.fromRGB(230, 30, 30)
+stroke.Color = Color3.fromRGB(230, 30, 30) -- Qwant Red
 stroke.Thickness = 1
 stroke.Transparency = 1
 stroke.Parent = text
 
+-- Fade in Logo and Text
 TweenService:Create(logo, TweenInfo.new(0.8), {ImageTransparency = 0}):Play()
 TweenService:Create(text, TweenInfo.new(0.8), {TextTransparency = 0}):Play()
 
--- Glow Pulse Loop
+-- Glow Pulse Loop (Red and Blue)
 task.spawn(function()
     local isRed = true
     while loadingGui.Parent do
         local targetColor = isRed and Color3.fromRGB(230, 30, 30) or Color3.fromRGB(30, 100, 230)
         TweenService:Create(stroke, TweenInfo.new(1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
-            Transparency = 0.2,
-            Thickness = 3,
-            Color = targetColor
+            Transparency = 0.2, Thickness = 3, Color = targetColor
         }):Play()
         task.wait(1)
         TweenService:Create(stroke, TweenInfo.new(1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
-            Transparency = 0.8,
-            Thickness = 1,
-            Color = targetColor
+            Transparency = 0.8, Thickness = 1, Color = targetColor
         }):Play()
         task.wait(1)
         isRed = not isRed
     end
 end)
 
--- ============================================================
--- 2. WAIT AND FADE OUT
--- ============================================================
-task.wait(3.5) 
+-- Wait 4 seconds to ensure the image loads properly
+task.wait(4)
 
+-- Fade out everything
 TweenService:Create(bg, TweenInfo.new(0.5), {BackgroundTransparency = 1}):Play()
 TweenService:Create(logo, TweenInfo.new(0.5), {ImageTransparency = 1}):Play()
 TweenService:Create(text, TweenInfo.new(0.5), {TextTransparency = 1}):Play()
@@ -88,7 +86,17 @@ task.wait(0.5)
 loadingGui:Destroy()
 
 -- ============================================================
--- 3. LOAD FLUENT UI (Built-in Glass)
+-- 2. HEAVY BACKGROUND BLUR
+-- ============================================================
+local blur = Lighting:FindFirstChild("QwantBlur") or Instance.new("BlurEffect")
+blur.Name = "QwantBlur"
+blur.Size = 0
+blur.Parent = Lighting
+-- Massive blur for that heavy glass look
+TweenService:Create(blur, TweenInfo.new(0.5), {Size = 24}):Play()
+
+-- ============================================================
+-- 3. LOAD FLUENT UI
 -- ============================================================
 local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
 
@@ -97,7 +105,7 @@ local Window = Fluent:CreateWindow({
     SubTitle = "by LarpedbyJayden",
     TabWidth = 160,
     Size = UDim2.fromOffset(580, 460),
-    Acrylic = true, 
+    Acrylic = true, -- Built-in glass
     Theme = "Dark",
     MinimizeKey = Enum.KeyCode.LeftControl
 })
@@ -112,9 +120,7 @@ MainTab:AddSection("Combat")
 MainTab:AddToggle("Aimbot", {
     Title = "Enable Aimbot",
     Default = false,
-    Callback = function(Value)
-        print("Aimbot:", Value)
-    end
+    Callback = function(Value) print("Aimbot:", Value) end
 })
 
 MainTab:AddSlider("FOV", {
@@ -123,9 +129,7 @@ MainTab:AddSlider("FOV", {
     Min = 0,
     Max = 500,
     Rounding = 0,
-    Callback = function(Value)
-        print("FOV:", Value)
-    end
+    Callback = function(Value) print("FOV:", Value) end
 })
 
 Window:SelectTab(1)
