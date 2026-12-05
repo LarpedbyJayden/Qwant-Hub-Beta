@@ -13,21 +13,35 @@ local LocalPlayer = Players.LocalPlayer
 -- 1. CONFIG & STATE
 -- ============================================================
 local Config = {
+	-- Combat / Silent Aim
 	SilentAim = false,
 	TargetPart = "Head",
 	AimFOV = 160,
+	ShowFOV = true,
 	HitChance = 100,
 	TeamCheck = true,
 	VisibleCheck = true,
 
+	-- Visuals
 	ESP = false,
+	TracerESP = false,
+	Fullbright = false,
+
+	-- Player
 	Fly = false,
 	FlySpeed = 55,
+	Noclip = false,
+	InfJump = false,
 
-	SpoofIdentity = false,
+	-- Spoofers
+	SpoofUsername = false,
 	SpoofName = "QwantGuest_01",
+	SpoofDisplayName = "Qwant",
 	SpoofUserId = 1337420,
 	SpoofAccountAge = 9999,
+	SpoofVerified = false,
+	SpoofAvatar = false,
+	AvatarUserId = 1, -- // FILL: target Roblox UserId whose avatar appearance to apply locally
 	SpoofHardware = false,
 	SpoofPing = false,
 	TargetPingMs = 18,
@@ -39,11 +53,15 @@ local oldIndexRef = nil
 local oldNamecallRef = nil
 
 local function getCamera()
-	return workspace.CurrentCamera
+	local cam = workspace.CurrentCamera
+	if cam and cam:IsA("Camera") then
+		return cam
+	end
+	return nil
 end
 
 -- ============================================================
--- 2. TARGETING (NO SELF-RECURSIVE RAYCAST)
+-- 2. TARGETING ENGINE (SAFE CAMERA + RE-ENTRANCY GUARD)
 -- ============================================================
 local function isEnemy(player)
 	if player == LocalPlayer then
@@ -59,9 +77,10 @@ local function isVisible(originPos, targetPart, character)
 	if not Config.VisibleCheck then
 		return true
 	end
+	local cam = getCamera()
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { LocalPlayer.Character, getCamera() }
+	params.FilterDescendantsInstances = { LocalPlayer.Character, cam }
 
 	inInternalRaycast = true
 	local ok, hit = pcall(function()
@@ -84,7 +103,8 @@ local function getBestTargetPart()
 		return nil
 	end
 
-	local center = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+	local viewport = cam.ViewportSize
+	local center = Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
 	local bestPart = nil
 	local bestScore = math.huge
 
@@ -118,7 +138,72 @@ local function getBestTargetPart()
 end
 
 -- ============================================================
--- 3. SPOOFERS & HOOKS
+-- 3. AVATAR & VERIFIED SPOOFER HELPERS
+-- ============================================================
+local function applyLocalAvatarSpoof(character)
+	if not Config.SpoofAvatar then
+		return
+	end
+	task.spawn(function()
+		local char = character or LocalPlayer.Character
+		if not char then return end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if not hum then return end
+
+		local targetId = tonumber(Config.AvatarUserId)
+		if not targetId or targetId <= 0 then return end
+
+		local ok, desc = pcall(function()
+			return Players:GetHumanoidDescriptionFromUserId(targetId)
+		end)
+		if ok and desc and hum.Parent then
+			pcall(function()
+				hum:ApplyDescription(desc)
+			end)
+		end
+	end)
+end
+
+local function syncVerifiedBadge(character)
+	local char = character or LocalPlayer.Character
+	if not char then return end
+	local head = char:FindFirstChild("Head")
+	if not head then return end
+
+	local existing = head:FindFirstChild("QwantVerifiedTag")
+	if not Config.SpoofVerified then
+		if existing then existing:Destroy() end
+		return
+	end
+
+	if not existing then
+		local bb = Instance.new("BillboardGui")
+		bb.Name = "QwantVerifiedTag"
+		bb.Size = UDim2.fromOffset(120, 28)
+		bb.StudsOffset = Vector3.new(0, 2.4, 0)
+		bb.AlwaysOnTop = true
+		bb.Parent = head
+
+		local badge = Instance.new("TextLabel")
+		badge.Size = UDim2.fromScale(1, 1)
+		badge.BackgroundTransparency = 1
+		badge.Font = Enum.Font.GothamBold
+		badge.TextSize = 15
+		badge.TextColor3 = Color3.fromRGB(0, 162, 255)
+		badge.TextStrokeTransparency = 0.25
+		badge.Text = "✔ VERIFIED"
+		badge.Parent = bb
+	end
+end
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+	task.wait(0.25)
+	applyLocalAvatarSpoof(char)
+	syncVerifiedBadge(char)
+end)
+
+-- ============================================================
+-- 4. SPOOFERS & HOOKS (__INDEX + __NAMECALL)
 -- ============================================================
 local telemetryBlockPatterns = {
 	"anticheat",
@@ -154,13 +239,20 @@ pcall(function()
 	if typeof(hookmetamethod) == "function" then
 		local oldIndex
 		oldIndex = hookmetamethod(game, "__index", function(self, key)
-			if self == LocalPlayer and Config.SpoofIdentity then
-				if key == "Name" or key == "DisplayName" then
-					return Config.SpoofName
-				elseif key == "UserId" then
-					return Config.SpoofUserId
-				elseif key == "AccountAge" then
-					return Config.SpoofAccountAge
+			if self == LocalPlayer then
+				if Config.SpoofUsername then
+					if key == "Name" then
+						return Config.SpoofName
+					elseif key == "DisplayName" then
+						return Config.SpoofDisplayName ~= "" and Config.SpoofDisplayName or Config.SpoofName
+					elseif key == "UserId" then
+						return Config.SpoofUserId
+					elseif key == "AccountAge" then
+						return Config.SpoofAccountAge
+					end
+				end
+				if Config.SpoofVerified and (key == "HasVerifiedBadge" or key == "VerifiedBadge") then
+					return true
 				end
 			end
 
@@ -204,6 +296,12 @@ pcall(function()
 				return nil
 			end
 
+			if self == Players and method == "GetUserThumbnailAsync" and Config.SpoofUsername and Config.SpoofUserId > 0 then
+				local args = { ... }
+				args[1] = Config.SpoofUserId
+				return oldNamecall(self, unpack(args))
+			end
+
 			if not inInternalRaycast and Config.SilentAim and typeof(self) == "Instance" then
 				if method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
 					local args = { ... }
@@ -236,15 +334,21 @@ pcall(function()
 		oldNamecallRef = oldNamecall
 	end
 end)
-
 -- ============================================================
--- 4. LOADING SCREEN (NON-BLOCKING)
+-- 5. GUI PARENT & NON-BLOCKING GLASS LOADING SCREEN
 -- ============================================================
 local function getGuiParent()
 	local ok, ui = pcall(function()
 		return (typeof(gethui) == "function" and gethui()) or game:GetService("CoreGui")
 	end)
 	return (ok and ui) or LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function activePlayerLabel()
+	if Config.SpoofUsername then
+		return Config.SpoofDisplayName ~= "" and Config.SpoofDisplayName or Config.SpoofName
+	end
+	return LocalPlayer.Name
 end
 
 task.spawn(function()
@@ -281,10 +385,10 @@ task.spawn(function()
 	label.Font = Enum.Font.GothamMedium
 	label.TextSize = 18
 	label.TextColor3 = Color3.fromRGB(220, 220, 220)
-	label.Text = "Welcome To Qwant, " .. (Config.SpoofIdentity and Config.SpoofName or LocalPlayer.Name)
+	label.Text = "Welcome To Qwant, " .. activePlayerLabel()
 	label.Parent = bg
 
-	task.wait(1.8)
+	task.wait(1.6)
 	TweenService:Create(bg, TweenInfo.new(0.35), { BackgroundTransparency = 1 }):Play()
 	TweenService:Create(logo, TweenInfo.new(0.35), { ImageTransparency = 1 }):Play()
 	TweenService:Create(label, TweenInfo.new(0.35), { TextTransparency = 1 }):Play()
@@ -295,9 +399,33 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- 5. ESP & FLY
+-- 6. FOV CIRCLE, ESP, TRACERS, FLY, NOCLIP, FULLBRIGHT
 -- ============================================================
+local fovGui = Instance.new("ScreenGui")
+fovGui.Name = "QwantFOVOverlay"
+fovGui.IgnoreGuiInset = true
+fovGui.ResetOnSpawn = false
+fovGui.DisplayOrder = 50
+fovGui.Parent = getGuiParent()
+
+local fovCircle = Instance.new("Frame")
+fovCircle.Name = "FOVCircle"
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.BackgroundTransparency = 1
+fovCircle.Parent = fovGui
+
+local fovCorner = Instance.new("UICorner")
+fovCorner.CornerRadius = UDim.new(1, 0)
+fovCorner.Parent = fovCircle
+
+local fovStroke = Instance.new("UIStroke")
+fovStroke.Color = Color3.fromRGB(230, 30, 30)
+fovStroke.Thickness = 1.5
+fovStroke.Transparency = 0.25
+fovStroke.Parent = fovCircle
+
 local espObjects = {}
+local tracerLines = {}
 
 local function clearEsp()
 	for player, hl in pairs(espObjects) do
@@ -308,40 +436,128 @@ local function clearEsp()
 	end
 end
 
+local function clearTracers()
+	for player, line in pairs(tracerLines) do
+		if line then
+			pcall(function() line:Remove() end)
+		end
+		tracerLines[player] = nil
+	end
+end
+
 Players.PlayerRemoving:Connect(function(player)
 	if espObjects[player] then
 		pcall(function() espObjects[player]:Destroy() end)
 		espObjects[player] = nil
 	end
+	if tracerLines[player] then
+		pcall(function() tracerLines[player]:Remove() end)
+		tracerLines[player] = nil
+	end
 end)
 
+local origLighting = {
+	Brightness = Lighting.Brightness,
+	ClockTime = Lighting.ClockTime,
+	GlobalShadows = Lighting.GlobalShadows,
+	Ambient = Lighting.Ambient,
+	OutdoorAmbient = Lighting.OutdoorAmbient,
+}
+
+local function applyFullbright(enabled)
+	if enabled then
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 14
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.fromRGB(190, 190, 190)
+		Lighting.OutdoorAmbient = Color3.fromRGB(190, 190, 190)
+	else
+		Lighting.Brightness = origLighting.Brightness
+		Lighting.ClockTime = origLighting.ClockTime
+		Lighting.GlobalShadows = origLighting.GlobalShadows
+		Lighting.Ambient = origLighting.Ambient
+		Lighting.OutdoorAmbient = origLighting.OutdoorAmbient
+	end
+end
+
 RunService.RenderStepped:Connect(function()
+	local cam = getCamera()
+	if cam then
+		local show = Config.SilentAim and Config.ShowFOV
+		fovCircle.Visible = show
+		if show then
+			local diam = Config.AimFOV * 2
+			fovCircle.Size = UDim2.fromOffset(diam, diam)
+			fovCircle.Position = UDim2.fromOffset(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+		end
+	else
+		fovCircle.Visible = false
+	end
+
 	if not Config.ESP then
 		if next(espObjects) ~= nil then
 			clearEsp()
 		end
-		return
+	else
+		for _, player in ipairs(Players:GetPlayers()) do
+			if isEnemy(player) and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+				local existing = espObjects[player]
+				if not existing or existing.Parent ~= player.Character then
+					if existing then
+						pcall(function() existing:Destroy() end)
+					end
+					local hl = Instance.new("Highlight")
+					hl.Name = "QwantESP"
+					hl.Adornee = player.Character
+					hl.FillColor = Color3.fromRGB(230, 30, 30)
+					hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+					hl.FillTransparency = 0.5
+					hl.Parent = player.Character
+					espObjects[player] = hl
+				end
+			elseif espObjects[player] then
+				pcall(function() espObjects[player]:Destroy() end)
+				espObjects[player] = nil
+			end
+		end
 	end
 
-	for _, player in ipairs(Players:GetPlayers()) do
-		if isEnemy(player) and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
-			local existing = espObjects[player]
-			if not existing or existing.Parent ~= player.Character then
-				if existing then
-					pcall(function() existing:Destroy() end)
+	if typeof(Drawing) == "table" and typeof(Drawing.new) == "function" then
+		if not Config.TracerESP or not cam then
+			clearTracers()
+		else
+			local origin2D = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y)
+			for _, player in ipairs(Players:GetPlayers()) do
+				local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+				if isEnemy(player) and root and root:IsA("BasePart") then
+					local pos3D, onScreen = cam:WorldToViewportPoint(root.Position)
+					local line = tracerLines[player]
+					if not line then
+						line = Drawing.new("Line")
+						line.Thickness = 1.5
+						line.Color = Color3.fromRGB(255, 80, 80)
+						tracerLines[player] = line
+					end
+					if onScreen and pos3D.Z > 0 then
+						line.From = origin2D
+						line.To = Vector2.new(pos3D.X, pos3D.Y)
+						line.Visible = true
+					else
+						line.Visible = false
+					end
+				elseif tracerLines[player] then
+					tracerLines[player].Visible = false
 				end
-				local hl = Instance.new("Highlight")
-				hl.Name = "QwantESP"
-				hl.Adornee = player.Character
-				hl.FillColor = Color3.fromRGB(230, 30, 30)
-				hl.OutlineColor = Color3.fromRGB(255, 255, 255)
-				hl.FillTransparency = 0.5
-				hl.Parent = player.Character
-				espObjects[player] = hl
 			end
-		elseif espObjects[player] then
-			pcall(function() espObjects[player]:Destroy() end)
-			espObjects[player] = nil
+		end
+	end
+end)
+
+UserInputService.JumpRequest:Connect(function()
+	if Config.InfJump then
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
 		end
 	end
 end)
@@ -363,6 +579,15 @@ end
 RunService.Heartbeat:Connect(function()
 	local char = LocalPlayer.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
+
+	if Config.Noclip and char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") and part.CanCollide then
+				part.CanCollide = false
+			end
+		end
+	end
+
 	if not Config.Fly or not root or not root:IsA("BasePart") then
 		stopFly()
 		return
@@ -401,7 +626,7 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- 6. SAFE WINDUI BUILDER
+-- 7. SAFE WINDUI BUILDER (ALL TABS PRESERVED)
 -- ============================================================
 local okWind, WindUI = pcall(function()
 	local src = game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua")
@@ -417,7 +642,7 @@ local Window = WindUI:CreateWindow({
 	Title = "Qwant Hub Beta",
 	Author = "by LarpedbyJayden",
 	Folder = "QwantHub",
-	Size = UDim2.fromOffset(600, 480),
+	Size = UDim2.fromOffset(620, 500),
 	Transparent = true,
 	Theme = "Dark",
 	SideBarWidth = 200,
@@ -477,50 +702,100 @@ local CombatTab = makeTab("Combat")
 local VisualTab = makeTab("Visuals")
 local PlayerTab = makeTab("Player")
 local SpooferTab = makeTab("Spoofers")
+local MiscTab = makeTab("Misc")
 
-local CombatSec = makeSection(CombatTab, "Silent Aim")
-addToggle(CombatSec, "Enable Silent Aim", Config.SilentAim, function(v) Config.SilentAim = v end)
-addDropdown(CombatSec, "Target Bone", { "Head", "HumanoidRootPart" }, Config.TargetPart, function(v) Config.TargetPart = v end)
-addSlider(CombatSec, "FOV Radius", 30, 700, Config.AimFOV, function(v) Config.AimFOV = v end)
-addSlider(CombatSec, "Hit Chance %", 1, 100, Config.HitChance, function(v) Config.HitChance = v end)
-addToggle(CombatSec, "Team Check", Config.TeamCheck, function(v) Config.TeamCheck = v end)
-addToggle(CombatSec, "Visibility Check", Config.VisibleCheck, function(v) Config.VisibleCheck = v end)
+-- Combat
+local AimSec = makeSection(CombatTab, "Silent Aim")
+addToggle(AimSec, "Enable Silent Aim", Config.SilentAim, function(v) Config.SilentAim = v end)
+addToggle(AimSec, "Show FOV Circle", Config.ShowFOV, function(v) Config.ShowFOV = v end)
+addDropdown(AimSec, "Target Bone", { "Head", "HumanoidRootPart" }, Config.TargetPart, function(v) Config.TargetPart = v end)
+addSlider(AimSec, "FOV Radius", 30, 700, Config.AimFOV, function(v) Config.AimFOV = v end)
+addSlider(AimSec, "Hit Chance %", 1, 100, Config.HitChance, function(v) Config.HitChance = v end)
+addToggle(AimSec, "Team Check", Config.TeamCheck, function(v) Config.TeamCheck = v end)
+addToggle(AimSec, "Visibility Check", Config.VisibleCheck, function(v) Config.VisibleCheck = v end)
 
-local VisualSec = makeSection(VisualTab, "ESP")
-addToggle(VisualSec, "Enable ESP", Config.ESP, function(v) Config.ESP = v end)
+-- Visuals
+local VisSec = makeSection(VisualTab, "ESP & World")
+addToggle(VisSec, "Enable Highlight ESP", Config.ESP, function(v) Config.ESP = v end)
+addToggle(VisSec, "Enable Tracers", Config.TracerESP, function(v) Config.TracerESP = v end)
+addToggle(VisSec, "Fullbright", Config.Fullbright, function(v)
+	Config.Fullbright = v
+	applyFullbright(v)
+end)
 
-local PlayerSec = makeSection(PlayerTab, "Movement")
-addToggle(PlayerSec, "Enable Fly", Config.Fly, function(v)
+-- Player
+local MoveSec = makeSection(PlayerTab, "Movement & Character")
+addToggle(MoveSec, "Enable Fly", Config.Fly, function(v)
 	Config.Fly = v
 	if not v then stopFly() end
 end)
-addSlider(PlayerSec, "Fly Speed", 10, 500, Config.FlySpeed, function(v) Config.FlySpeed = v end)
-addSlider(PlayerSec, "WalkSpeed", 16, 200, 16, function(v)
+addSlider(MoveSec, "Fly Speed", 10, 500, Config.FlySpeed, function(v) Config.FlySpeed = v end)
+addToggle(MoveSec, "Noclip", Config.Noclip, function(v) Config.Noclip = v end)
+addToggle(MoveSec, "Infinite Jump", Config.InfJump, function(v) Config.InfJump = v end)
+addSlider(MoveSec, "WalkSpeed", 16, 200, 16, function(v)
 	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
 	if hum then hum.WalkSpeed = v end
 end)
-addSlider(PlayerSec, "JumpPower", 50, 500, 50, function(v)
+addSlider(MoveSec, "JumpPower", 50, 500, 50, function(v)
 	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
 	if hum then hum.JumpPower = v end
 end)
-addButton(PlayerSec, "Reset Character", function()
+addButton(MoveSec, "Reset Character", function()
 	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
 	if hum then hum.Health = 0 end
 end)
 
-local SpoofSec = makeSection(SpooferTab, "Identity & Telemetry")
-addToggle(SpoofSec, "Spoof Identity", Config.SpoofIdentity, function(v) Config.SpoofIdentity = v end)
-addInput(SpoofSec, "Spoof Name", Config.SpoofName, function(v)
+-- Spoofers
+local IdSec = makeSection(SpooferTab, "Username, Avatar & Verified")
+addToggle(IdSec, "Spoof Username & ID", Config.SpoofUsername, function(v) Config.SpoofUsername = v end)
+addInput(IdSec, "Spoof Username", Config.SpoofName, function(v)
 	if v and #v > 0 then Config.SpoofName = v end
 end)
-addInput(SpoofSec, "Spoof UserId", tostring(Config.SpoofUserId), function(v)
+addInput(IdSec, "Spoof DisplayName", Config.SpoofDisplayName, function(v)
+	if v then Config.SpoofDisplayName = v end
+end)
+addInput(IdSec, "Spoof UserId", tostring(Config.SpoofUserId), function(v)
 	local n = tonumber(v)
 	if n then Config.SpoofUserId = n end
 end)
-addToggle(SpoofSec, "Spoof Hardware IDs", Config.SpoofHardware, function(v) Config.SpoofHardware = v end)
-addToggle(SpoofSec, "Block Telemetry Remotes", Config.BlockTelemetryRemotes, function(v) Config.BlockTelemetryRemotes = v end)
-addToggle(SpoofSec, "Spoof Ping", Config.SpoofPing, function(v) Config.SpoofPing = v end)
-addSlider(SpoofSec, "Target Ping (ms)", 1, 250, Config.TargetPingMs, function(v) Config.TargetPingMs = v end)
+addToggle(IdSec, "Spoof Verified Badge", Config.SpoofVerified, function(v)
+	Config.SpoofVerified = v
+	syncVerifiedBadge(LocalPlayer.Character)
+end)
+addToggle(IdSec, "Spoof Avatar Appearance", Config.SpoofAvatar, function(v)
+	Config.SpoofAvatar = v
+	if v then applyLocalAvatarSpoof(LocalPlayer.Character) end
+end)
+addInput(IdSec, "Avatar Source UserId", tostring(Config.AvatarUserId), function(v)
+	local n = tonumber(v)
+	if n and n > 0 then
+		Config.AvatarUserId = n
+		if Config.SpoofAvatar then
+			applyLocalAvatarSpoof(LocalPlayer.Character)
+		end
+	end
+end)
+
+local NetSec = makeSection(SpooferTab, "HWID, Ping & Telemetry")
+addToggle(NetSec, "Spoof Hardware IDs", Config.SpoofHardware, function(v) Config.SpoofHardware = v end)
+addToggle(NetSec, "Block Telemetry Remotes", Config.BlockTelemetryRemotes, function(v) Config.BlockTelemetryRemotes = v end)
+addToggle(NetSec, "Spoof Ping", Config.SpoofPing, function(v) Config.SpoofPing = v end)
+addSlider(NetSec, "Target Ping (ms)", 1, 250, Config.TargetPingMs, function(v) Config.TargetPingMs = v end)
+
+-- Misc
+local MiscSec = makeSection(MiscTab, "Session Utilities")
+addButton(MiscSec, "Re-Apply Avatar & Verified", function()
+	syncVerifiedBadge(LocalPlayer.Character)
+	if Config.SpoofAvatar then
+		applyLocalAvatarSpoof(LocalPlayer.Character)
+	end
+end)
+addButton(MiscSec, "Server Hop", function()
+	pcall(function()
+		local TeleportService = game:GetService("TeleportService")
+		TeleportService:Teleport(game.PlaceId, LocalPlayer)
+	end)
+end)
 
 pcall(function()
 	if typeof(Window.SelectTab) == "function" then
