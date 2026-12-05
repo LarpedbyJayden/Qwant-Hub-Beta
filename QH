@@ -16,7 +16,7 @@ local VERIFIED_GLYPH = utf8.char(0xE000)
 -- 1. STATE & CONFIG
 -- ============================================================
 local State = {
-	-- Silent Aim (bullet / ray trajectory redirect only; never moves camera)
+	-- Silent Aim (bullet / ray trajectory redirect only)
 	SilentAim = false,
 	SilentPart = "Head",
 	SilentFOV = 150,
@@ -25,7 +25,8 @@ local State = {
 
 	-- Aimbot (camera tracking: Linear, AI, Instant lock)
 	Aimbot = false,
-	AimbotMode = "Linear", -- "Linear", "AI", "Instant lock"
+	AimbotMode = "Linear",
+	AimbotNPCs = true,
 	AimbotPart = "Head",
 	AimbotFOV = 120,
 	AimbotSmoothness = 0.25,
@@ -65,32 +66,40 @@ local State = {
 	BlockTelemetryRemotes = true,
 }
 
+local isUnloaded = false
 local inInternalRaycast = false
 local oldNamecallHook = nil
+local connections = {}
 local fovCircleGui = nil
 local silentFovFrame = nil
 local aimbotFovFrame = nil
+local windowRef = nil
+
+local function trackConn(conn)
+	if conn then
+		table.insert(connections, conn)
+	end
+	return conn
+end
 
 local function getCamera()
 	local cam = workspace.CurrentCamera
 	return (cam and cam:IsA("Camera")) and cam or nil
 end
 
-local function getHumanoid(char)
-	local c = char or LocalPlayer.Character
-	return c and c:FindFirstChildOfClass("Humanoid") or nil
+local function getHumanoid(model)
+	return model and model:FindFirstChildOfClass("Humanoid") or nil
 end
 
-local function getRoot(char)
-	local c = char or LocalPlayer.Character
-	local root = c and c:FindFirstChild("HumanoidRootPart")
+local function getRoot(model)
+	local root = model and model:FindFirstChild("HumanoidRootPart")
 	return (root and root:IsA("BasePart")) and root or nil
 end
 
 -- ============================================================
--- 2. TARGETING & TRAJECTORY REDIRECTION (SILENT AIM)
+-- 2. TARGETING (PLAYERS + OPTIONAL NPCs)
 -- ============================================================
-local function isEnemy(player)
+local function isEnemyPlayer(player)
 	if not player or player == LocalPlayer then
 		return false
 	end
@@ -100,7 +109,7 @@ local function isEnemy(player)
 	return true
 end
 
-local function isVisible(originPos, targetPart, character)
+local function isVisible(originPos, targetPart, targetModel)
 	if not State.VisibleCheck then
 		return true
 	end
@@ -121,10 +130,32 @@ local function isVisible(originPos, targetPart, character)
 	if not ok or not hit then
 		return true
 	end
-	return hit.Instance:IsDescendantOf(character)
+	return hit.Instance:IsDescendantOf(targetModel)
 end
 
-local function getBestInFov(partName, fovRadius)
+local function collectNpcModels()
+	local npcs = {}
+	local playerChars = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character then
+			playerChars[plr.Character] = true
+		end
+	end
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("Humanoid") and desc.Health > 0 then
+			local model = desc.Parent
+			if model and model:IsA("Model") and not playerChars[model] and model ~= LocalPlayer.Character then
+				local root = getRoot(model) or model:FindFirstChild("Head")
+				if root and root:IsA("BasePart") then
+					table.insert(npcs, model)
+				end
+			end
+		end
+	end
+	return npcs
+end
+
+local function getBestInFov(partName, fovRadius, allowNpcs)
 	local cam = getCamera()
 	if not cam then
 		return nil, nil
@@ -133,43 +164,53 @@ local function getBestInFov(partName, fovRadius)
 	local vp = cam.ViewportSize
 	local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 	local bestPart = nil
-	local bestPlayer = nil
+	local bestRoot = nil
 	local bestScore = math.huge
 
-	for _, player in ipairs(Players:GetPlayers()) do
-		if isEnemy(player) and player.Character then
-			local hum = getHumanoid(player.Character)
-			if hum and hum.Health > 0 then
-				local part = player.Character:FindFirstChild(partName)
-					or player.Character:FindFirstChild("Head")
-					or player.Character:FindFirstChild("HumanoidRootPart")
-
-				if part and part:IsA("BasePart") then
-					local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
-					if onScreen and screenPos.Z > 0 then
-						local dist2D = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
-						if dist2D <= fovRadius and isVisible(cam.CFrame.Position, part, player.Character) then
-							local dist3D = (part.Position - cam.CFrame.Position).Magnitude
-							local score = dist2D + (dist3D * 0.08)
-							if score < bestScore then
-								bestScore = score
-								bestPart = part
-								bestPlayer = player
-							end
-						end
-					end
+	local function evaluateModel(model)
+		local hum = getHumanoid(model)
+		if not hum or hum.Health <= 0 then
+			return
+		end
+		local part = model:FindFirstChild(partName)
+			or model:FindFirstChild("Head")
+			or model:FindFirstChild("HumanoidRootPart")
+		if not (part and part:IsA("BasePart")) then
+			return
+		end
+		local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
+		if onScreen and screenPos.Z > 0 then
+			local dist2D = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+			if dist2D <= fovRadius and isVisible(cam.CFrame.Position, part, model) then
+				local dist3D = (part.Position - cam.CFrame.Position).Magnitude
+				local score = dist2D + (dist3D * 0.08)
+				if score < bestScore then
+					bestScore = score
+					bestPart = part
+					bestRoot = getRoot(model) or part
 				end
 			end
 		end
 	end
 
-	return bestPart, bestPlayer
+	for _, player in ipairs(Players:GetPlayers()) do
+		if isEnemyPlayer(player) and player.Character then
+			evaluateModel(player.Character)
+		end
+	end
+
+	if allowNpcs then
+		for _, npcModel in ipairs(collectNpcModels()) do
+			evaluateModel(npcModel)
+		end
+	end
+
+	return bestPart, bestRoot
 end
 
-local function computeAiAimPoint(part, player, cam)
+local function computeAiAimPoint(part, rootPart, cam)
 	local basePos = part.Position
-	local root = player and getRoot(player.Character)
-	local vel = root and root.AssemblyLinearVelocity or Vector3.zero
+	local vel = (rootPart and rootPart:IsA("BasePart")) and rootPart.AssemblyLinearVelocity or Vector3.zero
 	local dist = (basePos - cam.CFrame.Position).Magnitude
 	local leadTime = math.clamp((dist / 900) + State.AimbotPrediction, 0, 0.5)
 	local predicted = basePos + (vel * leadTime)
@@ -192,7 +233,7 @@ local function activeDisplayName()
 end
 
 local function applyLocalAvatarSpoof(character)
-	if not State.SpoofAvatar then
+	if isUnloaded or not State.SpoofAvatar then
 		return
 	end
 	task.spawn(function()
@@ -205,7 +246,7 @@ local function applyLocalAvatarSpoof(character)
 		local ok, desc = pcall(function()
 			return Players:GetHumanoidDescriptionFromUserId(targetId)
 		end)
-		if ok and desc and hum.Parent then
+		if ok and desc and hum.Parent and not isUnloaded then
 			pcall(function()
 				hum:ApplyDescription(desc)
 			end)
@@ -219,7 +260,7 @@ local function syncVerifiedBadge(character)
 	local head = char:FindFirstChild("Head")
 	if not head then return end
 	local existing = head:FindFirstChild("QwantVerifiedOverhead")
-	if not State.SpoofVerified then
+	if isUnloaded or not State.SpoofVerified then
 		if existing then existing:Destroy() end
 		return
 	end
@@ -251,7 +292,7 @@ local telemetryPatterns = {
 }
 
 local function isTelemetryRemote(inst)
-	if not State.BlockTelemetryRemotes or typeof(inst) ~= "Instance" then
+	if isUnloaded or not State.BlockTelemetryRemotes or typeof(inst) ~= "Instance" then
 		return false
 	end
 	if not (inst:IsA("RemoteEvent") or inst:IsA("RemoteFunction") or inst:IsA("UnreliableRemoteEvent")) then
@@ -273,6 +314,9 @@ pcall(function()
 	end
 	local prevIndex
 	prevIndex = hookmetamethod(game, "__index", function(self, key)
+		if isUnloaded then
+			return prevIndex(self, key)
+		end
 		if self == LocalPlayer then
 			if State.SpoofUsername then
 				if key == "Name" then return State.SpoofName end
@@ -313,6 +357,9 @@ pcall(function()
 	end
 	local prevNamecall
 	prevNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+		if isUnloaded then
+			return prevNamecall(self, ...)
+		end
 		local okMethod, method = pcall(getnamecallmethod)
 		if not okMethod or typeof(method) ~= "string" then
 			return prevNamecall(self, ...)
@@ -336,13 +383,12 @@ pcall(function()
 			return prevNamecall(self, unpack(args))
 		end
 
-		-- Silent aim only redirects bullet/ray vectors inside FOV; never touches Camera
 		if not inInternalRaycast and State.SilentAim and typeof(self) == "Instance" then
 			if method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
 				local args = { ... }
 				local ray = args[1]
 				if typeof(ray) == "Ray" and math.random(1, 100) <= State.SilentHitChance then
-					local part = getBestInFov(State.SilentPart, State.SilentFOV)
+					local part = getBestInFov(State.SilentPart, State.SilentFOV, false)
 					if part then
 						local mag = ray.Direction.Magnitude > 0 and ray.Direction.Magnitude or 1000
 						args[1] = Ray.new(ray.Origin, (part.Position - ray.Origin).Unit * mag)
@@ -354,7 +400,7 @@ pcall(function()
 				local origin = args[1]
 				local direction = args[2]
 				if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and math.random(1, 100) <= State.SilentHitChance then
-					local part = getBestInFov(State.SilentPart, State.SilentFOV)
+					local part = getBestInFov(State.SilentPart, State.SilentFOV, false)
 					if part then
 						local dist = direction.Magnitude > 0 and direction.Magnitude or 1000
 						args[2] = (part.Position - origin).Unit * dist
@@ -468,7 +514,7 @@ end
 runLoadingScreen()
 
 -- ============================================================
--- 5. VISUALS, AIMBOT MODES, MOVEMENT & ANTI-AFK
+-- 5. VISUALS, AIMBOT, MOBILE-SAFE FLY, NOCLIP & ANTI-AFK
 -- ============================================================
 fovCircleGui = Instance.new("ScreenGui")
 fovCircleGui.Name = "QwantFOVCircleGui"
@@ -517,7 +563,7 @@ local function clearTracers()
 	end
 end
 
-Players.PlayerRemoving:Connect(function(plr)
+trackConn(Players.PlayerRemoving:Connect(function(plr)
 	if espHighlights[plr] then
 		pcall(function() espHighlights[plr]:Destroy() end)
 		espHighlights[plr] = nil
@@ -526,7 +572,7 @@ Players.PlayerRemoving:Connect(function(plr)
 		pcall(function() tracerObjects[plr]:Remove() end)
 		tracerObjects[plr] = nil
 	end
-end)
+end))
 
 local savedLighting = {
 	Ambient = Lighting.Ambient,
@@ -559,6 +605,7 @@ end
 
 local flyVelocity = nil
 local flyGyro = nil
+local mobileAscend = false
 
 local function stopFly()
 	if flyVelocity then pcall(function() flyVelocity:Destroy() end) flyVelocity = nil end
@@ -575,34 +622,44 @@ local function applyCharacterStats(char)
 	end
 end
 
-LocalPlayer.CharacterAdded:Connect(function(char)
+trackConn(LocalPlayer.CharacterAdded:Connect(function(char)
 	stopFly()
 	clearEsp()
 	task.wait(0.2)
-	applyCharacterStats(char)
-	applyLocalAvatarSpoof(char)
-	syncVerifiedBadge(char)
-end)
+	if not isUnloaded then
+		applyCharacterStats(char)
+		applyLocalAvatarSpoof(char)
+		syncVerifiedBadge(char)
+	end
+end))
 
-UserInputService.JumpRequest:Connect(function()
+trackConn(UserInputService.JumpRequest:Connect(function()
+	if isUnloaded then return end
+	if State.Fly and UserInputService.TouchEnabled then
+		mobileAscend = true
+		task.delay(0.18, function()
+			mobileAscend = false
+		end)
+	end
 	if not State.InfJump then return end
 	local hum = getHumanoid()
 	if hum and hum.Health > 0 then
 		pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
 	end
-end)
+end))
 
-LocalPlayer.Idled:Connect(function()
-	if not State.AntiAFK then return end
+trackConn(LocalPlayer.Idled:Connect(function()
+	if isUnloaded or not State.AntiAFK then return end
 	pcall(function()
 		if VirtualUser then
 			VirtualUser:CaptureController()
 			VirtualUser:ClickButton2(Vector2.new())
 		end
 	end)
-end)
+end))
 
-RunService.Stepped:Connect(function()
+trackConn(RunService.Stepped:Connect(function()
+	if isUnloaded then return end
 	local char = LocalPlayer.Character
 	if State.Noclip and char then
 		for _, part in ipairs(char:GetDescendants()) do
@@ -611,9 +668,10 @@ RunService.Stepped:Connect(function()
 			end
 		end
 	end
-end)
+end))
 
-RunService.RenderStepped:Connect(function()
+trackConn(RunService.RenderStepped:Connect(function()
+	if isUnloaded then return end
 	local cam = getCamera()
 
 	if silentFovFrame and aimbotFovFrame then
@@ -639,11 +697,10 @@ RunService.RenderStepped:Connect(function()
 		end
 	end
 
-	-- Aimbot modes: Linear, AI, Instant lock
 	if State.Aimbot and cam then
-		local part, plr = getBestInFov(State.AimbotPart, State.AimbotFOV)
+		local part, rootPart = getBestInFov(State.AimbotPart, State.AimbotFOV, State.AimbotNPCs)
 		if part and part:IsA("BasePart") then
-			local aimPos = (State.AimbotMode == "AI") and computeAiAimPoint(part, plr, cam) or part.Position
+			local aimPos = (State.AimbotMode == "AI") and computeAiAimPoint(part, rootPart, cam) or part.Position
 			local desired = CFrame.lookAt(cam.CFrame.Position, aimPos)
 			if State.AimbotMode == "Instant lock" then
 				cam.CFrame = desired
@@ -664,7 +721,7 @@ RunService.RenderStepped:Connect(function()
 			local char = plr.Character
 			local root = getRoot(char)
 			local hum = getHumanoid(char)
-			if isEnemy(plr) and char and root and hum and hum.Health > 0 then
+			if isEnemyPlayer(plr) and char and root and hum and hum.Health > 0 then
 				local existing = espHighlights[plr]
 				if not existing or existing.Parent ~= char then
 					if existing then pcall(function() existing:Destroy() end) end
@@ -692,7 +749,7 @@ RunService.RenderStepped:Connect(function()
 			for _, plr in ipairs(Players:GetPlayers()) do
 				local root = getRoot(plr.Character)
 				local hum = getHumanoid(plr.Character)
-				if isEnemy(plr) and root and hum and hum.Health > 0 then
+				if isEnemyPlayer(plr) and root and hum and hum.Health > 0 then
 					local pos, onScreen = cam:WorldToViewportPoint(root.Position)
 					local line = tracerObjects[plr]
 					if not line then
@@ -714,9 +771,10 @@ RunService.RenderStepped:Connect(function()
 			end
 		end
 	end
-end)
+end))
 
-RunService.Heartbeat:Connect(function()
+trackConn(RunService.Heartbeat:Connect(function()
+	if isUnloaded then return end
 	local char = LocalPlayer.Character
 	local root = getRoot(char)
 	local hum = getHumanoid(char)
@@ -726,13 +784,19 @@ RunService.Heartbeat:Connect(function()
 		return
 	end
 
+	pcall(function()
+		hum.PlatformStand = false
+	end)
+
 	if not flyVelocity or flyVelocity.Parent ~= root then
 		stopFly()
 		flyVelocity = Instance.new("BodyVelocity")
+		flyVelocity.Name = "QwantFlyVel"
 		flyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 		flyVelocity.Parent = root
 
 		flyGyro = Instance.new("BodyGyro")
+		flyGyro.Name = "QwantFlyGyro"
 		flyGyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
 		flyGyro.P = 9e4
 		flyGyro.Parent = root
@@ -742,23 +806,33 @@ RunService.Heartbeat:Connect(function()
 	local camCF = cam and cam.CFrame or CFrame.identity
 	local move = Vector3.zero
 
+	-- 3D camera-aligned movement so mobile thumbstick + look vector fly in all directions
+	if hum.MoveDirection.Magnitude > 0 then
+		local right = Vector3.new(camCF.RightVector.X, 0, camCF.RightVector.Z)
+		local forward = Vector3.new(camCF.LookVector.X, 0, camCF.LookVector.Z)
+		if right.Magnitude > 0 then right = right.Unit end
+		if forward.Magnitude > 0 then forward = forward.Unit end
+		local localMove = root.CFrame:VectorToObjectSpace(hum.MoveDirection)
+		local camRelative = (forward * -localMove.Z) + (right * localMove.X)
+		if UserInputService.TouchEnabled and hum.MoveDirection.Z < -0.15 then
+			camRelative += camCF.LookVector * (-hum.MoveDirection.Z * 0.65)
+		end
+		move += camRelative
+	end
+
 	if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += camCF.LookVector end
 	if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= camCF.LookVector end
 	if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= camCF.RightVector end
 	if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += camCF.RightVector end
-	if UserInputService:IsKeyDown(Enum.KeyCode.Space) then move += Vector3.yAxis end
+	if UserInputService:IsKeyDown(Enum.KeyCode.Space) or mobileAscend then move += Vector3.yAxis end
 	if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then move -= Vector3.yAxis end
 
-	if hum.MoveDirection.Magnitude > 0 then
-		move += hum.MoveDirection * 1.5
-	end
-
 	flyVelocity.Velocity = (move.Magnitude > 0) and (move.Unit * State.FlySpeed) or Vector3.zero
-	flyGyro.CFrame = camCF
-end)
+	flyGyro.CFrame = CFrame.lookAt(root.Position, root.Position + camCF.LookVector)
+end))
 
 -- ============================================================
--- 6. SERVER REJOIN & SERVER HOP HELPERS
+-- 6. SERVER REJOIN, SERVER HOP & FULL UNLOAD
 -- ============================================================
 local function rejoinServer()
 	pcall(function()
@@ -790,8 +864,61 @@ local function serverHop()
 	end)
 end
 
+local function unloadScript()
+	if isUnloaded then return end
+	isUnloaded = true
+
+	State.SilentAim = false
+	State.Aimbot = false
+	State.ESP = false
+	State.TracerESP = false
+	State.Fly = false
+	State.Noclip = false
+	State.InfJump = false
+	State.AntiAFK = false
+	State.SpoofUsername = false
+	State.SpoofVerified = false
+	State.SpoofAvatar = false
+	State.SpoofHardware = false
+	State.SpoofPing = false
+	State.BlockTelemetryRemotes = false
+
+	stopFly()
+	clearEsp()
+	clearTracers()
+	setFullbright(false)
+	syncVerifiedBadge(LocalPlayer.Character)
+
+	for _, conn in ipairs(connections) do
+		pcall(function() conn:Disconnect() end)
+	end
+	table.clear(connections)
+
+	if fovCircleGui then
+		pcall(function() fovCircleGui:Destroy() end)
+		fovCircleGui = nil
+	end
+
+	for _, b in ipairs(Lighting:GetChildren()) do
+		if b:IsA("BlurEffect") and b.Name == "QwantBlur" then
+			pcall(function() b:Destroy() end)
+		end
+	end
+
+	if windowRef then
+		pcall(function()
+			if typeof(windowRef.Destroy) == "function" then
+				windowRef:Destroy()
+			elseif typeof(windowRef.Close) == "function" then
+				windowRef:Close()
+			end
+		end)
+		windowRef = nil
+	end
+end
+
 -- ============================================================
--- 7. WINDUI INITIALIZATION (SEPARATE AIMBOT & SPOOFERS TABS)
+-- 7. WINDUI INITIALIZATION (INCLUDES SPOOFERS TAB & UNLOAD)
 -- ============================================================
 local okWind, WindUI = pcall(function()
 	local src = game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua")
@@ -815,6 +942,7 @@ local Window = WindUI:CreateWindow({
 	SideBarWidth = 200,
 	HasOutline = true,
 })
+windowRef = Window
 
 local SilentTab = Window:Tab({ Title = "Silent Aim", Icon = "crosshair" })
 local AimbotTab = Window:Tab({ Title = "Aimbot", Icon = "target" })
@@ -824,7 +952,7 @@ local SpooferTab = Window:Tab({ Title = "Spoofers", Icon = "shield" })
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "settings" })
 
 -- Silent Aim Tab
-local SilentSec = SilentTab:Section({ Title = "Bullet Redirection (No Camera Snap)" })
+local SilentSec = SilentTab:Section({ Title = "Bullet Redirection" })
 SilentSec:Toggle({
 	Title = "Enable Silent Aim",
 	Default = State.SilentAim,
@@ -868,12 +996,17 @@ SilentSec:Toggle({
 	Callback = function(v) State.VisibleCheck = v end,
 })
 
--- Aimbot Tab (Linear / AI / Instant lock)
+-- Aimbot Tab (Linear / AI / Instant lock + Target NPCs)
 local AimbotSec = AimbotTab:Section({ Title = "Aimbot Tracking" })
 AimbotSec:Toggle({
 	Title = "Enable Aimbot",
 	Default = State.Aimbot,
 	Callback = function(v) State.Aimbot = v end,
+})
+AimbotSec:Toggle({
+	Title = "Target NPCs",
+	Default = State.AimbotNPCs,
+	Callback = function(v) State.AimbotNPCs = v end,
 })
 AimbotSec:Dropdown({
 	Title = "Aimbot Mode",
@@ -936,106 +1069,37 @@ VisualSection:Toggle({
 	Default = State.Fullbright,
 	Callback = function(v)
 		State.Fullbright = v
-		setFullbright(v)
-	end,
-})
+		setFullbright
+local savedLighting = {
+	Ambient = Lighting.Ambient,
+	OutdoorAmbient = Lighting.OutdoorAmbient,
+	Brightness = Lighting.Brightness,
+	ClockTime = Lighting.ClockTime,
+	GlobalShadows = Lighting.GlobalShadows,
+	FogEnd = Lighting.FogEnd,
+}
 
--- Player Tab
-local PlayerSection = PlayerTab:Section({ Title = "Movement" })
-PlayerSection:Toggle({
-	Title = "Enable Fly",
-	Default = State.Fly,
-	Callback = function(v)
-		State.Fly = v
-		if not v then stopFly() end
-	end,
-})
-PlayerSection:Slider({
-	Title = "Fly Speed",
-	Step = 1,
-	Value = { Min = 10, Max = 300, Default = State.FlySpeed },
-	Callback = function(v)
-		State.FlySpeed = typeof(v) == "table" and (v.Value or v.Default or State.FlySpeed) or v
-	end,
-})
-PlayerSection:Toggle({
-	Title = "Noclip",
-	Default = State.Noclip,
-	Callback = function(v) State.Noclip = v end,
-})
-PlayerSection:Toggle({
-	Title = "Infinite Jump",
-	Default = State.InfJump,
-	Callback = function(v) State.InfJump = v end,
-})
-PlayerSection:Slider({
-	Title = "WalkSpeed",
-	Step = 1,
-	Value = { Min = 16, Max = 200, Default = State.WalkSpeed },
-	Callback = function(v)
-		local val = typeof(v) == "table" and (v.Value or v.Default or State.WalkSpeed) or v
-		State.WalkSpeed = val
-		local hum = getHumanoid()
-		if hum then hum.WalkSpeed = val end
-	end,
-})
-PlayerSection:Slider({
-	Title = "JumpPower",
-	Step = 1,
-	Value = { Min = 50, Max = 400, Default = State.JumpPower },
-	Callback = function(v)
-		local val = typeof(v) == "table" and (v.Value or v.Default or State.JumpPower) or v
-		State.JumpPower = val
-		local hum = getHumanoid()
-		if hum then hum.JumpPower = val end
-	end,
-})
-
--- Spoofers Tab
-local SpoofIdSec = SpooferTab:Section({ Title = "Username, Avatar & Verified" })
-SpoofIdSec:Toggle({
-	Title = "Spoof Username & ID",
-	Default = State.SpoofUsername,
-	Callback = function(v)
-		State.SpoofUsername = v
-		syncVerifiedBadge(LocalPlayer.Character)
-	end,
-})
-SpoofIdSec:Input({
-	Title = "Spoof Username",
-	Value = State.SpoofName,
-	Callback = function(v)
-		if v and #v > 0 then State.SpoofName = v end
-	end,
-})
-SpoofIdSec:Input({
-	Title = "Spoof DisplayName",
-	Value = State.SpoofDisplayName,
-	Callback = function(v)
-		if v then
-			State.SpoofDisplayName = v
-			syncVerifiedBadge(LocalPlayer.Character)
+local function setFullbright(enabled)
+	local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
+	if enabled then
+		pcall(function() Lighting.Ambient = Color3.fromRGB(255, 255, 255) end)
+		pcall(function() Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255) end)
+		pcall(function() Lighting.Brightness = 3 end)
+		pcall(function() Lighting.ClockTime = 14 end)
+		pcall(function() Lighting.GlobalShadows = false end)
+		pcall(function() Lighting.FogEnd = 1e6 end)
+		if atmo then
+			pcall(function() atmo.Density = 0 end)
 		end
-	end,
-})
-SpoofIdSec:Input({
-	Title = "Spoof UserId",
-	Value = tostring(State.SpoofUserId),
-	Callback = function(v)
-		local n = tonumber(v)
-		if n then State.SpoofUserId = n end
-	end,
-})
-SpoofIdSec:Toggle({
-	Title = "Spoof Verified Badge",
-	Default = State.SpoofVerified,
-	Callback = function(v)
-		State.SpoofVerified = v
-		syncVerifiedBadge(LocalPlayer.Character)
-	end,
-})
-SpoofIdSec:Toggle({
-	Title = "Spoof Avatar Appearance",
-	Default = State.SpoofAvatar,
-	Callback = function(v)
-		State.SpoofAva
+	else
+		pcall(function() Lighting.Ambient = savedLighting.Ambient end)
+		pcall(function() Lighting.OutdoorAmbient = savedLighting.OutdoorAmbient end)
+		pcall(function() Lighting.Brightness = savedLighting.Brightness end)
+		pcall(function() Lighting.ClockTime = savedLighting.ClockTime end)
+		pcall(function() Lighting.GlobalShadows = savedLighting.GlobalShadows end)
+		pcall(function() Lighting.FogEnd = savedLighting.FogEnd end)
+		if atmo then
+			pcall(function() atmo.Density = 0.395 end)
+		end
+	end
+end
