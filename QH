@@ -5,22 +5,20 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local Lighting = game:GetService("Lighting")
-local Stats = game:GetService("Stats")
 local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 
 -- ============================================================
--- 1. CONFIG & SPOOFER STATE
+-- 1. CONFIG & STATE
 -- ============================================================
 local Config = {
 	SilentAim = false,
-	TargetPart = "Head", -- "Head" or "HumanoidRootPart"
+	TargetPart = "Head",
 	AimFOV = 160,
 	HitChance = 100,
 	TeamCheck = true,
 	VisibleCheck = true,
-	WallbangFallback = false,
 
 	ESP = false,
 	Fly = false,
@@ -33,165 +31,19 @@ local Config = {
 	SpoofHardware = false,
 	SpoofPing = false,
 	TargetPingMs = 18,
-	SpoofFps = false,
-	TargetFps = 144,
 	BlockTelemetryRemotes = true,
 }
+
+local inInternalRaycast = false
+local oldIndexRef = nil
+local oldNamecallRef = nil
 
 local function getCamera()
 	return workspace.CurrentCamera
 end
 
 -- ============================================================
--- 2. SPOOFERS (IDENTITY, METAMETHODS, STATS, REMOTES)
--- ============================================================
-local realName = LocalPlayer.Name
-local realDisplayName = LocalPlayer.DisplayName
-local realUserId = LocalPlayer.UserId
-local realAccountAge = LocalPlayer.AccountAge
-
-local function spoofPlayerIndex(obj, key)
-	if obj == LocalPlayer and Config.SpoofIdentity then
-		if key == "Name" or key == "DisplayName" then
-			return Config.SpoofName
-		elseif key == "UserId" then
-			return Config.SpoofUserId
-		elseif key == "AccountAge" then
-			return Config.SpoofAccountAge
-		end
-	end
-	return nil
-end
-
-pcall(function()
-	if typeof(hookmetamethod) == "function" then
-		local oldIndex
-		oldIndex = hookmetamethod(game, "__index", function(self, key)
-			local spoofed = spoofPlayerIndex(self, key)
-			if spoofed ~= nil then
-				return spoofed
-			end
-
-			if Config.SpoofHardware and typeof(key) == "string" then
-				local lowerKey = string.lower(key)
-				if lowerKey == "hwid" or lowerKey == "clientid" or lowerKey == "machineid" then
-					return HttpService:GenerateGUID(false)
-				end
-			end
-
-			local ok, result = pcall(oldIndex, self, key)
-			if not ok then
-				return nil
-			end
-
-			if Config.SpoofPing and typeof(result) == "Instance" and result:IsA("StatsItem") and result.Name == "Ping" then
-				return Config.TargetPingMs
-			end
-
-			return result
-		end)
-	end
-end)
-
-pcall(function()
-	if typeof(hookfunction) == "function" and typeof(getgc) == "function" then
-		for _, obj in ipairs(getgc(true)) do
-			if typeof(obj) == "table" and rawget(obj, "GetClientId") and typeof(obj.GetClientId) == "function" then
-				hookfunction(obj.GetClientId, function()
-					return Config.SpoofHardware and HttpService:GenerateGUID(false) or ""
-				end)
-			end
-		end
-	end
-end)
-
-local telemetryBlockPatterns = {
-	"anticheat",
-	"ac_",
-	"kick",
-	"ban",
-	"log",
-	"report",
-	"telemetry",
-	"heartbeat",
-	"check",
-	"verify",
-	"exploit",
-}
-
-local function isTelemetryRemote(inst)
-	if not Config.BlockTelemetryRemotes or typeof(inst) ~= "Instance" then
-		return false
-	end
-	if not (inst:IsA("RemoteEvent") or inst:IsA("RemoteFunction") or inst:IsA("UnreliableRemoteEvent")) then
-		return false
-	end
-	local n = string.lower(inst.Name)
-	for _, pat in ipairs(telemetryBlockPatterns) do
-		if string.find(n, pat, 1, true) then
-			return true
-		end
-	end
-	-- // FILL: append game-specific remote names here if needed
-	return false
-end
-
--- ============================================================
--- 3. ANTI-CHEAT BYPASS & NAMECALL HOOK
--- ============================================================
-pcall(function()
-	if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" then
-		local oldNamecall
-		oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-			local method = getnamecallmethod()
-
-			if method == "Kick" then
-				return nil
-			end
-
-			if method == "GetPing" and Config.SpoofPing then
-				return Config.TargetPingMs / 1000
-			end
-
-			if (method == "FireServer" or method == "InvokeServer") and isTelemetryRemote(self) then
-				return nil
-			end
-
-			if Config.SilentAim and (self == workspace or typeof(self) == "Instance") then
-				if method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
-					local args = { ... }
-					local ray = args[1]
-					if typeof(ray) == "Ray" and math.random(1, 100) <= Config.HitChance then
-						local targetPart = getBestTargetPart()
-						if targetPart then
-							local origin = ray.Origin
-							local dir = (targetPart.Position - origin).Unit * (ray.Direction.Magnitude > 0 and ray.Direction.Magnitude or 1000)
-							args[1] = Ray.new(origin, dir)
-							return oldNamecall(self, unpack(args))
-						end
-					end
-				elseif method == "Raycast" then
-					local args = { ... }
-					local origin = args[1]
-					local direction = args[2]
-					if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and math.random(1, 100) <= Config.HitChance then
-						local targetPart = getBestTargetPart()
-						if targetPart then
-							local dist = direction.Magnitude > 0 and direction.Magnitude or 1000
-							args[2] = (targetPart.Position - origin).Unit * dist
-							return oldNamecall(self, unpack(args))
-						end
-					end
-				end
-			end
-
-			return oldNamecall(self, ...)
-		end)
-	end
-end)
-
--- ============================================================
--- 4. SILENT AIM TARGETING ENGINE
+-- 2. TARGETING (NO SELF-RECURSIVE RAYCAST)
 -- ============================================================
 local function isEnemy(player)
 	if player == LocalPlayer then
@@ -204,20 +56,29 @@ local function isEnemy(player)
 end
 
 local function isVisible(originPos, targetPart, character)
-	if not Config.VisibleCheck or Config.WallbangFallback then
+	if not Config.VisibleCheck then
 		return true
 	end
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.FilterDescendantsInstances = { LocalPlayer.Character, getCamera() }
-	local hit = workspace:Raycast(originPos, targetPart.Position - originPos, params)
-	if not hit then
+
+	inInternalRaycast = true
+	local ok, hit = pcall(function()
+		if oldNamecallRef then
+			return oldNamecallRef(workspace, "Raycast", originPos, targetPart.Position - originPos, params)
+		end
+		return workspace:Raycast(originPos, targetPart.Position - originPos, params)
+	end)
+	inInternalRaycast = false
+
+	if not ok or not hit then
 		return true
 	end
 	return hit.Instance:IsDescendantOf(character)
 end
 
-function getBestTargetPart()
+local function getBestTargetPart()
 	local cam = getCamera()
 	if not cam then
 		return nil
@@ -257,117 +118,191 @@ function getBestTargetPart()
 end
 
 -- ============================================================
--- 5. NON-BLOCKING GLASS LOADING SCREEN
+-- 3. SPOOFERS & HOOKS
+-- ============================================================
+local telemetryBlockPatterns = {
+	"anticheat",
+	"ac_",
+	"kick",
+	"ban",
+	"log",
+	"report",
+	"telemetry",
+	"check",
+	"verify",
+	"exploit",
+}
+
+local function isTelemetryRemote(inst)
+	if not Config.BlockTelemetryRemotes or typeof(inst) ~= "Instance" then
+		return false
+	end
+	if not (inst:IsA("RemoteEvent") or inst:IsA("RemoteFunction") or inst:IsA("UnreliableRemoteEvent")) then
+		return false
+	end
+	local n = string.lower(inst.Name)
+	for _, pat in ipairs(telemetryBlockPatterns) do
+		if string.find(n, pat, 1, true) then
+			return true
+		end
+	end
+	-- // FILL: add game-specific remote names
+	return false
+end
+
+pcall(function()
+	if typeof(hookmetamethod) == "function" then
+		local oldIndex
+		oldIndex = hookmetamethod(game, "__index", function(self, key)
+			if self == LocalPlayer and Config.SpoofIdentity then
+				if key == "Name" or key == "DisplayName" then
+					return Config.SpoofName
+				elseif key == "UserId" then
+					return Config.SpoofUserId
+				elseif key == "AccountAge" then
+					return Config.SpoofAccountAge
+				end
+			end
+
+			if Config.SpoofHardware and typeof(key) == "string" then
+				local lk = string.lower(key)
+				if lk == "hwid" or lk == "clientid" or lk == "machineid" then
+					return HttpService:GenerateGUID(false)
+				end
+			end
+
+			local ok, result = pcall(oldIndex, self, key)
+			if not ok then
+				return nil
+			end
+
+			if Config.SpoofPing and typeof(result) == "Instance" and result:IsA("StatsItem") and result.Name == "Ping" then
+				return Config.TargetPingMs
+			end
+
+			return result
+		end)
+		oldIndexRef = oldIndex
+	end
+end)
+
+pcall(function()
+	if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" then
+		local oldNamecall
+		oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+			local method = getnamecallmethod()
+
+			if method == "Kick" then
+				return nil
+			end
+
+			if method == "GetPing" and Config.SpoofPing then
+				return Config.TargetPingMs / 1000
+			end
+
+			if (method == "FireServer" or method == "InvokeServer") and isTelemetryRemote(self) then
+				return nil
+			end
+
+			if not inInternalRaycast and Config.SilentAim and typeof(self) == "Instance" then
+				if method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
+					local args = { ... }
+					local ray = args[1]
+					if typeof(ray) == "Ray" and math.random(1, 100) <= Config.HitChance then
+						local targetPart = getBestTargetPart()
+						if targetPart then
+							local mag = ray.Direction.Magnitude > 0 and ray.Direction.Magnitude or 1000
+							args[1] = Ray.new(ray.Origin, (targetPart.Position - ray.Origin).Unit * mag)
+							return oldNamecall(self, unpack(args))
+						end
+					end
+				elseif method == "Raycast" then
+					local args = { ... }
+					local origin = args[1]
+					local direction = args[2]
+					if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and math.random(1, 100) <= Config.HitChance then
+						local targetPart = getBestTargetPart()
+						if targetPart then
+							local dist = direction.Magnitude > 0 and direction.Magnitude or 1000
+							args[2] = (targetPart.Position - origin).Unit * dist
+							return oldNamecall(self, unpack(args))
+						end
+					end
+				end
+			end
+
+			return oldNamecall(self, ...)
+		end)
+		oldNamecallRef = oldNamecall
+	end
+end)
+
+-- ============================================================
+-- 4. LOADING SCREEN (NON-BLOCKING)
 -- ============================================================
 local function getGuiParent()
 	local ok, ui = pcall(function()
 		return (typeof(gethui) == "function" and gethui()) or game:GetService("CoreGui")
 	end)
-	if ok and ui then
-		return ui
-	end
-	return LocalPlayer:WaitForChild("PlayerGui")
+	return (ok and ui) or LocalPlayer:WaitForChild("PlayerGui")
 end
 
 task.spawn(function()
 	local blur = Lighting:FindFirstChild("QwantBlur") or Instance.new("BlurEffect")
 	blur.Name = "QwantBlur"
-	blur.Size = 20
+	blur.Size = 18
 	blur.Parent = Lighting
 
-	local loadingGui = Instance.new("ScreenGui")
-	loadingGui.Name = "QwantLoading"
-	loadingGui.IgnoreGuiInset = true
-	loadingGui.ResetOnSpawn = false
-	loadingGui.DisplayOrder = 999
-	loadingGui.Parent = getGuiParent()
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "QwantLoading"
+	gui.IgnoreGuiInset = true
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 999
+	gui.Parent = getGuiParent()
 
 	local bg = Instance.new("Frame")
 	bg.Size = UDim2.fromScale(1, 1)
 	bg.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
-	bg.BackgroundTransparency = 1
-	bg.Parent = loadingGui
-
-	TweenService:Create(bg, TweenInfo.new(0.35), { BackgroundTransparency = 0.3 }):Play()
+	bg.BackgroundTransparency = 0.35
+	bg.Parent = gui
 
 	local logo = Instance.new("ImageLabel")
-	logo.Size = UDim2.fromOffset(160, 160)
+	logo.Size = UDim2.fromOffset(150, 150)
 	logo.Position = UDim2.fromScale(0.5, 0.4)
 	logo.AnchorPoint = Vector2.new(0.5, 0.5)
 	logo.BackgroundTransparency = 1
 	logo.Image = "rbxassetid://101226276621856"
-	logo.ImageTransparency = 1
 	logo.Parent = bg
 
-	TweenService:Create(logo, TweenInfo.new(0.5), { ImageTransparency = 0 }):Play()
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, 0, 0, 30)
+	label.Position = UDim2.new(0, 0, 0.6, 10)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.GothamMedium
+	label.TextSize = 18
+	label.TextColor3 = Color3.fromRGB(220, 220, 220)
+	label.Text = "Welcome To Qwant, " .. (Config.SpoofIdentity and Config.SpoofName or LocalPlayer.Name)
+	label.Parent = bg
 
-	local text = Instance.new("TextLabel")
-	text.Size = UDim2.new(1, 0, 0, 30)
-	text.Position = UDim2.new(0, 0, 0.6, 10)
-	text.BackgroundTransparency = 1
-	text.Font = Enum.Font.GothamMedium
-	text.TextSize = 18
-	text.TextColor3 = Color3.fromRGB(200, 200, 200)
-	text.Text = "Welcome To Qwant, " .. (Config.SpoofIdentity and Config.SpoofName or LocalPlayer.Name)
-	text.TextTransparency = 1
-	text.Parent = bg
-
-	TweenService:Create(text, TweenInfo.new(0.5), { TextTransparency = 0 }):Play()
-
-	local running = true
-	task.spawn(function()
-		local isRed = true
-		while running and loadingGui.Parent do
-			local targetColor = isRed and Color3.fromRGB(230, 30, 30) or Color3.fromRGB(30, 100, 230)
-			TweenService:Create(text, TweenInfo.new(1.0, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { TextColor3 = targetColor }):Play()
-			task.wait(1.0)
-			if not running then break end
-			TweenService:Create(text, TweenInfo.new(1.0, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { TextColor3 = Color3.fromRGB(255, 255, 255) }):Play()
-			task.wait(1.0)
-			isRed = not isRed
-		end
-	end)
-
-	task.wait(2.2)
-	running = false
-
+	task.wait(1.8)
 	TweenService:Create(bg, TweenInfo.new(0.35), { BackgroundTransparency = 1 }):Play()
 	TweenService:Create(logo, TweenInfo.new(0.35), { ImageTransparency = 1 }):Play()
-	TweenService:Create(text, TweenInfo.new(0.35), { TextTransparency = 1 }):Play()
+	TweenService:Create(label, TweenInfo.new(0.35), { TextTransparency = 1 }):Play()
 	TweenService:Create(blur, TweenInfo.new(0.35), { Size = 0 }):Play()
-
 	task.wait(0.4)
-	pcall(function() loadingGui:Destroy() end)
+	pcall(function() gui:Destroy() end)
 	pcall(function() blur:Destroy() end)
 end)
 
 -- ============================================================
--- 6. WINDUI INIT
--- ============================================================
-local sourceCode = game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua")
-local loader = assert(loadstring(sourceCode), "WindUI loadstring failed")
-local WindUI = loader()
-
-local Window = WindUI:CreateWindow({
-	Title = "Qwant Hub Beta",
-	Author = "by LarpedbyJayden",
-	Folder = "QwantHub",
-	Size = UDim2.fromOffset(600, 480),
-	Transparent = true,
-	Theme = "Dark",
-	SideBarWidth = 200,
-	HasOutline = true,
-})
-
--- ============================================================
--- 7. ESP & FLY
+-- 5. ESP & FLY
 -- ============================================================
 local espObjects = {}
 
 local function clearEsp()
-	for player, highlight in pairs(espObjects) do
-		if highlight then
-			pcall(function() highlight:Destroy() end)
+	for player, hl in pairs(espObjects) do
+		if hl then
+			pcall(function() hl:Destroy() end)
 		end
 		espObjects[player] = nil
 	end
@@ -395,14 +330,14 @@ RunService.RenderStepped:Connect(function()
 				if existing then
 					pcall(function() existing:Destroy() end)
 				end
-				local highlight = Instance.new("Highlight")
-				highlight.Name = "QwantESP"
-				highlight.Adornee = player.Character
-				highlight.FillColor = Color3.fromRGB(230, 30, 30)
-				highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
-				highlight.FillTransparency = 0.5
-				highlight.Parent = player.Character
-				espObjects[player] = highlight
+				local hl = Instance.new("Highlight")
+				hl.Name = "QwantESP"
+				hl.Adornee = player.Character
+				hl.FillColor = Color3.fromRGB(230, 30, 30)
+				hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+				hl.FillTransparency = 0.5
+				hl.Parent = player.Character
+				espObjects[player] = hl
 			end
 		elseif espObjects[player] then
 			pcall(function() espObjects[player]:Destroy() end)
@@ -466,146 +401,126 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- 8. UI TABS
+-- 6. SAFE WINDUI BUILDER
 -- ============================================================
-local CombatTab = Window:Tab({ Title = "Combat" })
-local VisualTab = Window:Tab({ Title = "Visuals" })
-local PlayerTab = Window:Tab({ Title = "Player" })
-local SpooferTab = Window:Tab({ Title = "Spoofers" })
+local okWind, WindUI = pcall(function()
+	local src = game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua")
+	return loadstring(src)()
+end)
 
-local CombatSection = CombatTab:Section({ Title = "Silent Aim" })
-CombatSection:Toggle({
-	Title = "Enable Silent Aim",
-	Value = Config.SilentAim,
-	Callback = function(val) Config.SilentAim = val end,
-})
-CombatSection:Dropdown({
-	Title = "Target Bone",
-	Values = { "Head", "HumanoidRootPart" },
-	Value = Config.TargetPart,
-	Callback = function(val) Config.TargetPart = val end,
-})
-CombatSection:Slider({
-	Title = "FOV Radius",
-	Value = Config.AimFOV,
-	Min = 30,
-	Max = 700,
-	Callback = function(val) Config.AimFOV = val end,
-})
-CombatSection:Slider({
-	Title = "Hit Chance %",
-	Value = Config.HitChance,
-	Min = 1,
-	Max = 100,
-	Callback = function(val) Config.HitChance = val end,
-})
-CombatSection:Toggle({
-	Title = "Team Check",
-	Value = Config.TeamCheck,
-	Callback = function(val) Config.TeamCheck = val end,
-})
-CombatSection:Toggle({
-	Title = "Visibility Check",
-	Value = Config.VisibleCheck,
-	Callback = function(val) Config.VisibleCheck = val end,
+if not okWind or not WindUI then
+	warn("QwantHub: WindUI load failed")
+	return
+end
+
+local Window = WindUI:CreateWindow({
+	Title = "Qwant Hub Beta",
+	Author = "by LarpedbyJayden",
+	Folder = "QwantHub",
+	Size = UDim2.fromOffset(600, 480),
+	Transparent = true,
+	Theme = "Dark",
+	SideBarWidth = 200,
 })
 
-local VisualSection = VisualTab:Section({ Title = "ESP" })
-VisualSection:Toggle({
-	Title = "Enable ESP",
-	Value = Config.ESP,
-	Callback = function(val) Config.ESP = val end,
-})
+local function makeTab(title)
+	local ok, tab = pcall(function()
+		return Window:Tab({ Title = title })
+	end)
+	return ok and tab or nil
+end
 
-local PlayerSection = PlayerTab:Section({ Title = "Movement" })
-PlayerSection:Toggle({
-	Title = "Enable Fly",
-	Value = Config.Fly,
-	Callback = function(val)
-		Config.Fly = val
-		if not val then stopFly() end
-	end,
-})
-PlayerSection:Slider({
-	Title = "Fly Speed",
-	Value = Config.FlySpeed,
-	Min = 10,
-	Max = 500,
-	Callback = function(val) Config.FlySpeed = val end,
-})
-PlayerSection:Slider({
-	Title = "WalkSpeed",
-	Value = 16,
-	Min = 16,
-	Max = 200,
-	Callback = function(val)
-		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		if hum then hum.WalkSpeed = val end
-	end,
-})
-PlayerSection:Slider({
-	Title = "JumpPower",
-	Value = 50,
-	Min = 50,
-	Max = 500,
-	Callback = function(val)
-		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		if hum then hum.JumpPower = val end
-	end,
-})
-PlayerSection:Button({
-	Title = "Reset Character",
-	Callback = function()
-		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		if hum then hum.Health = 0 end
-	end,
-})
+local function makeSection(tab, title)
+	if not tab then return nil end
+	local ok, sec = pcall(function()
+		return tab:Section({ Title = title })
+	end)
+	return ok and sec or tab
+end
 
-local IdentitySection = SpooferTab:Section({ Title = "Identity & Telemetry" })
-IdentitySection:Toggle({
-	Title = "Spoof Identity (Name/Id/Age)",
-	Value = Config.SpoofIdentity,
-	Callback = function(val) Config.SpoofIdentity = val end,
-})
-IdentitySection:Input({
-	Title = "Spoof Name",
-	Value = Config.SpoofName,
-	Callback = function(val)
-		if val and #val > 0 then Config.SpoofName = val end
-	end,
-})
-IdentitySection:Input({
-	Title = "Spoof UserId",
-	Value = tostring(Config.SpoofUserId),
-	Callback = function(val)
-		local n = tonumber(val)
-		if n then Config.SpoofUserId = n end
-	end,
-})
-IdentitySection:Toggle({
-	Title = "Spoof Hardware IDs",
-	Value = Config.SpoofHardware,
-	Callback = function(val) Config.SpoofHardware = val end,
-})
-IdentitySection:Toggle({
-	Title = "Block Telemetry Remotes",
-	Value = Config.BlockTelemetryRemotes,
-	Callback = function(val) Config.BlockTelemetryRemotes = val end,
-})
+local function addToggle(sec, title, defaultVal, cb)
+	if not sec then return end
+	pcall(function()
+		sec:Toggle({ Title = title, Value = defaultVal, Callback = cb })
+	end)
+end
 
-local PerfSection = SpooferTab:Section({ Title = "Network & Performance Spoof" })
-PerfSection:Toggle({
-	Title = "Spoof Ping",
-	Value = Config.SpoofPing,
-	Callback = function(val) Config.SpoofPing = val end,
-})
-PerfSection:Slider({
-	Title = "Target Ping (ms)",
-	Value = Config.TargetPingMs,
-	Min = 1,
-	Max = 250,
-	Callback = function(val) Config.TargetPingMs = val end,
-})
+local function addSlider(sec, title, minVal, maxVal, defaultVal, cb)
+	if not sec then return end
+	pcall(function()
+		sec:Slider({ Title = title, Min = minVal, Max = maxVal, Value = defaultVal, Callback = cb })
+	end)
+end
+
+local function addDropdown(sec, title, values, defaultVal, cb)
+	if not sec then return end
+	pcall(function()
+		sec:Dropdown({ Title = title, Values = values, Value = defaultVal, Callback = cb })
+	end)
+end
+
+local function addInput(sec, title, defaultVal, cb)
+	if not sec then return end
+	pcall(function()
+		sec:Input({ Title = title, Value = defaultVal, Callback = cb })
+	end)
+end
+
+local function addButton(sec, title, cb)
+	if not sec then return end
+	pcall(function()
+		sec:Button({ Title = title, Callback = cb })
+	end)
+end
+
+local CombatTab = makeTab("Combat")
+local VisualTab = makeTab("Visuals")
+local PlayerTab = makeTab("Player")
+local SpooferTab = makeTab("Spoofers")
+
+local CombatSec = makeSection(CombatTab, "Silent Aim")
+addToggle(CombatSec, "Enable Silent Aim", Config.SilentAim, function(v) Config.SilentAim = v end)
+addDropdown(CombatSec, "Target Bone", { "Head", "HumanoidRootPart" }, Config.TargetPart, function(v) Config.TargetPart = v end)
+addSlider(CombatSec, "FOV Radius", 30, 700, Config.AimFOV, function(v) Config.AimFOV = v end)
+addSlider(CombatSec, "Hit Chance %", 1, 100, Config.HitChance, function(v) Config.HitChance = v end)
+addToggle(CombatSec, "Team Check", Config.TeamCheck, function(v) Config.TeamCheck = v end)
+addToggle(CombatSec, "Visibility Check", Config.VisibleCheck, function(v) Config.VisibleCheck = v end)
+
+local VisualSec = makeSection(VisualTab, "ESP")
+addToggle(VisualSec, "Enable ESP", Config.ESP, function(v) Config.ESP = v end)
+
+local PlayerSec = makeSection(PlayerTab, "Movement")
+addToggle(PlayerSec, "Enable Fly", Config.Fly, function(v)
+	Config.Fly = v
+	if not v then stopFly() end
+end)
+addSlider(PlayerSec, "Fly Speed", 10, 500, Config.FlySpeed, function(v) Config.FlySpeed = v end)
+addSlider(PlayerSec, "WalkSpeed", 16, 200, 16, function(v)
+	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if hum then hum.WalkSpeed = v end
+end)
+addSlider(PlayerSec, "JumpPower", 50, 500, 50, function(v)
+	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if hum then hum.JumpPower = v end
+end)
+addButton(PlayerSec, "Reset Character", function()
+	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if hum then hum.Health = 0 end
+end)
+
+local SpoofSec = makeSection(SpooferTab, "Identity & Telemetry")
+addToggle(SpoofSec, "Spoof Identity", Config.SpoofIdentity, function(v) Config.SpoofIdentity = v end)
+addInput(SpoofSec, "Spoof Name", Config.SpoofName, function(v)
+	if v and #v > 0 then Config.SpoofName = v end
+end)
+addInput(SpoofSec, "Spoof UserId", tostring(Config.SpoofUserId), function(v)
+	local n = tonumber(v)
+	if n then Config.SpoofUserId = n end
+end)
+addToggle(SpoofSec, "Spoof Hardware IDs", Config.SpoofHardware, function(v) Config.SpoofHardware = v end)
+addToggle(SpoofSec, "Block Telemetry Remotes", Config.BlockTelemetryRemotes, function(v) Config.BlockTelemetryRemotes = v end)
+addToggle(SpoofSec, "Spoof Ping", Config.SpoofPing, function(v) Config.SpoofPing = v end)
+addSlider(SpoofSec, "Target Ping (ms)", 1, 250, Config.TargetPingMs, function(v) Config.TargetPingMs = v end)
 
 pcall(function()
 	if typeof(Window.SelectTab) == "function" then
