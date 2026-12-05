@@ -9,7 +9,7 @@ local Camera = workspace.CurrentCamera
 local Lighting = game:GetService("Lighting")
 
 -- ============================================================
--- 1. UNIVERSAL ANTI-CHEAT BYPASS (Error Protected)
+-- 1. UNIVERSAL ANTI-CHEAT BYPASS
 -- ============================================================
 pcall(function()
     local oldNamecall
@@ -106,7 +106,7 @@ local Window = WindUI:CreateWindow({
 })
 
 -- ============================================================
--- 4. LOGIC
+-- 4. LOGIC VARIABLES
 -- ============================================================
 local silentAimEnabled = false
 local espEnabled = false
@@ -116,7 +116,7 @@ local flySpeed = 50
 local espObjects = {}
 
 -- ============================================================
--- 5. SILENT AIM (Error Protected)
+-- 5. SILENT AIM (Universal)
 -- ============================================================
 pcall(function()
     local oldNamecallSilentAim
@@ -237,7 +237,7 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- 8. UI TABS (Fixed)
+-- 8. UI TABS (Fixed WindUI Syntax)
 -- ============================================================
 local CombatTab = Window:Tab({ Title = "Combat", Icon = "crosshair" })
 local VisualTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
@@ -251,7 +251,7 @@ CombatSection:Toggle({
 })
 CombatSection:Slider({
     Title = "FOV (Silent Aim)",
-    Value = 150,
+    Value = 150, -- WindUI uses Value, not Config.Default
     Min = 50,
     Max = 600,
     Callback = function(val) aimFOV = val end
