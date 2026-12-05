@@ -1,30 +1,25 @@
--- Load the library
+-- 1. Load Velvet
 local Velvet = loadstring(game:HttpGet("https://raw.githubusercontent.com/DexCodeSX/Velvet/main/Library.lua"))()
 
--- Create the Window
+-- 2. Create the Window
 local Window = Velvet:CreateWindow({
     Title = "Qwant Hub Beta",
     Subtitle = "by LarpedbyJayden",
     Size = UDim2.fromOffset(580, 460),
 })
 
--- Create a Tab
-local MainTab = Window:CreateTab("Main", 4483362458) -- The number is a default icon ID
+-- 3. Create Tabs (So it's not empty)
+local MainTab = Window:CreateTab("Main", 4483362458)
+local VisualsTab = Window:CreateTab("Visuals", 4483362458)
 
--- Create a Section (optional, groups things visually)
-local Section = MainTab:CreateSection("Combat")
-
--- Create a Toggle
+-- 4. Add Content
+MainTab:CreateSection("Combat")
 MainTab:CreateToggle({
     Name = "Aimbot",
     CurrentValue = false,
     Flag = "Aimbot_Enabled",
-    Callback = function(Value)
-        print("Aimbot is now:", Value)
-    end,
+    Callback = function(Value) print("Aimbot:", Value) end,
 })
-
--- Create a Slider
 MainTab:CreateSlider({
     Name = "FOV",
     Range = {0, 500},
@@ -32,7 +27,78 @@ MainTab:CreateSlider({
     Suffix = "px",
     CurrentValue = 120,
     Flag = "Aimbot_FOV",
-    Callback = function(Value)
-        print("FOV changed to:", Value)
-    end,
+    Callback = function(Value) print("FOV:", Value) end,
 })
+
+VisualsTab:CreateSection("ESP")
+VisualsTab:CreateToggle({
+    Name = "Box ESP",
+    CurrentValue = false,
+    Flag = "BoxESP_Enabled",
+    Callback = function(Value) print("ESP:", Value) end,
+})
+
+-- 5. APPLE GLASS INJECTION
+-- Wait for the UI to fully build
+task.wait(0.5)
+
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
+
+-- Add the Blur Effect
+local blur = Lighting:FindFirstChild("QwantBlur") or Instance.new("BlurEffect")
+blur.Name = "QwantBlur"
+blur.Size = 0
+blur.Parent = Lighting
+TweenService:Create(blur, TweenInfo.new(0.5), {Size = 15}):Play()
+
+-- Find the Velvet ScreenGui
+local QwantGui
+for _, gui in pairs(CoreGui:GetChildren()) do
+    if gui:IsA("ScreenGui") and (gui.Name == "Qwant Hub Beta" or gui.Name:lower():find("velvet")) then
+        QwantGui = gui
+        break
+    end
+end
+
+if QwantGui then
+    -- Apply Glass to all background frames
+    for _, obj in pairs(QwantGui:GetDescendants()) do
+        if obj:IsA("Frame") or obj:IsA("TextButton") then
+            -- Only target main backgrounds
+            if obj.BackgroundTransparency < 1 and obj.Size.X.Scale > 0.1 then
+                obj.BackgroundTransparency = 0.4 -- Apple Glass transparency
+                
+                -- Add a subtle iridescent gradient
+                if not obj:FindFirstChild("GlassGradient") then
+                    local grad = Instance.new("UIGradient")
+                    grad.Name = "GlassGradient"
+                    grad.Color = ColorSequence.new({
+                        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+                        ColorSequenceKeypoint.new(1, Color3.fromRGB(180, 200, 255))
+                    })
+                    grad.Transparency = NumberSequence.new({
+                        NumberSequenceKeypoint.new(0, 0.8),
+                        NumberSequenceKeypoint.new(1, 0.95)
+                    })
+                    grad.Rotation = 45
+                    grad.Parent = obj
+                end
+                
+                -- Add a crisp white border
+                if not obj:FindFirstChild("GlassStroke") then
+                    local stroke = Instance.new("UIStroke")
+                    stroke.Name = "GlassStroke"
+                    stroke.Color = Color3.fromRGB(255, 255, 255)
+                    stroke.Transparency = 0.7
+                    stroke.Thickness = 1
+                    stroke.Parent = obj
+                end
+            end
+        end
+    end
+    print("[Qwant] Apple Glass applied successfully.")
+else
+    warn("[Qwant] Could not find the Velvet GUI to apply glass effect.")
+end
