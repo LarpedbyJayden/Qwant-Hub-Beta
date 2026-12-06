@@ -1823,4 +1823,13 @@ MiscSection:Button({ Title = "Save Config", Callback = saveConfig })
 MiscSection:Button({ Title = "Load Config", Callback = function() loadConfig(); applyConfigToUi() end })
 MiscSection:Button({ Title = "Cycle Spectate Target", Callback = cycleSpectateTarget })
 MiscSection:Button({ Title = "Reset Camera to Self", Callback = resetCameraToLocal })
-MiscSection:Dropdown({ Title = "Panic Killswitch Key", Values = { "RightShift", "LeftAlt", "F8", "End" }, Value = State.PanicKeyName, Callback = function(v) State.PanicKeyName = v en
+MiscSection:Dropdown({ Title = "Panic Killswitch Key", Values = { "RightShift", "LeftAlt", "F8", "End" }, Value = State.PanicKeyName, Callback = function(v) State.PanicKeyName = v end })
+MiscSection:Button({ Title = "Rejoin Server", Callback = rejoinServer })
+MiscSection:Button({ Title = "Server Hop", Callback = serverHop })
+MiscSection:Button({ Title = "Panic / Unload Script", Callback = panicUnload })
+
+pcall(function()
+	if Window and typeof(Window.SelectTab) == "function" then
+		Window:SelectTab(1)
+	end
+end)
