@@ -1831,3 +1831,190 @@ pcall(function()
 		Window:SelectTab(1)
 	end
 end)
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+local VERIFIED_GLYPH = utf8.char(0xE000) -- Real Roblox Verified Badge glyph
+
+local SpoofConfig = {
+	Enabled = true,
+	VerifiedBadge = true,
+	SpoofUsername = true,
+	SpoofDisplayName = true,
+	FakeUsername = "VerifiedUser",
+	FakeDisplayName = "VerifiedPlayer",
+	TargetUserId = nil, -- optional number
+}
+
+local OriginalTexts = setmetatable({}, { __mode = "k" })
+
+local function buildSpoofedDisplay(baseName: string, showBadge: boolean): string
+	local clean = tostring(baseName or "")
+	-- Strip any prior badge glyph if re-applying
+	clean = clean:gsub(VERIFIED_GLYPH, "")
+	clean = clean:match("^%s*(.-)%s*$") or clean
+	if showBadge and clean ~= "" then
+		return clean .. " " .. VERIFIED_GLYPH
+	elseif showBadge then
+		return VERIFIED_GLYPH
+	end
+	return clean
+end
+
+local function shouldSpoofText(txt: string): boolean
+	if type(txt) ~= "string" or txt == "" then
+		return false
+	end
+	local realName = LocalPlayer.Name
+	local realDisplay = LocalPlayer.DisplayName
+	return (SpoofConfig.SpoofUsername and realName ~= "" and txt:find(realName, 1, true) ~= nil)
+		or (SpoofConfig.SpoofDisplayName and realDisplay ~= "" and txt:find(realDisplay, 1, true) ~= nil)
+end
+
+local function transformText(rawText: string): string
+	if not SpoofConfig.Enabled then
+		return rawText
+	end
+
+	local out = rawText
+	local realName = LocalPlayer.Name
+	local realDisplay = LocalPlayer.DisplayName
+
+	if SpoofConfig.SpoofDisplayName and realDisplay ~= "" and out:find(realDisplay, 1, true) then
+		out = out:gsub(realDisplay, buildSpoofedDisplay(SpoofConfig.FakeDisplayName, SpoofConfig.VerifiedBadge))
+	elseif SpoofConfig.VerifiedBadge and realDisplay ~= "" and out:find(realDisplay, 1, true) then
+		out = out:gsub(realDisplay, buildSpoofedDisplay(realDisplay, true))
+	end
+
+	if SpoofConfig.SpoofUsername and realName ~= "" and out:find(realName, 1, true) then
+		local replacement = SpoofConfig.SpoofDisplayName
+			and buildSpoofedDisplay(SpoofConfig.FakeUsername, false)
+			or buildSpoofedDisplay(SpoofConfig.FakeUsername, SpoofConfig.VerifiedBadge)
+		out = out:gsub(realName, replacement)
+	end
+
+	if SpoofConfig.VerifiedBadge and out == "" then
+		out = VERIFIED_GLYPH
+	end
+
+	return out
+end
+
+local function applyToGuiObject(obj: Instance)
+	if not (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox")) then
+		return
+	end
+	if obj:IsDescendantOf(CoreGui) and not pcall(function() return obj.Text end) then
+		return
+	end
+
+	if OriginalTexts[obj] == nil then
+		pcall(function()
+			OriginalTexts[obj] = obj.Text
+		end)
+	end
+
+	local base = OriginalTexts[obj]
+	if type(base) ~= "string" then
+		return
+	end
+
+	pcall(function()
+		if SpoofConfig.Enabled and shouldSpoofText(base) then
+			obj.Text = transformText(base)
+			if SpoofConfig.VerifiedBadge then
+				obj.RichText = true
+			end
+		elseif not SpoofConfig.Enabled then
+			obj.Text = base
+		end
+	end)
+end
+
+local function restoreAllGuiObjects()
+	for obj, orig in pairs(OriginalTexts) do
+		if typeof(obj) == "Instance" and obj.Parent and type(orig) == "string" then
+			pcall(function()
+				obj.Text = orig
+			end)
+		end
+	end
+end
+
+local function scanRoots()
+	local roots = {}
+	local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if playerGui then
+		table.insert(roots, playerGui)
+	end
+	pcall(function()
+		table.insert(roots, CoreGui)
+	end)
+	if workspace:FindFirstChild("Nameplates") then
+		table.insert(roots, workspace.Nameplates)
+	end
+	if LocalPlayer.Character then
+		table.insert(roots, LocalPlayer.Character)
+	end
+
+	for _, root in ipairs(roots) do
+		pcall(function()
+			for _, desc in ipairs(root:GetDescendants()) do
+				applyToGuiObject(desc)
+			end
+		end)
+	end
+end
+
+local function applyIdentityAndVerifiedSpoof()
+	if SpoofConfig.Enabled then
+		scanRoots()
+	else
+		restoreAllGuiObjects()
+	end
+end
+
+-- Watch for newly created UI elements, tabs, chat bubbles, or overhead labels
+local function hookDescendantWatchers()
+	local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if playerGui then
+		playerGui.DescendantAdded:Connect(function(desc)
+			if SpoofConfig.Enabled then
+				task.defer(applyToGuiObject, desc)
+			end
+		end)
+	end
+
+	pcall(function()
+		CoreGui.DescendantAdded:Connect(function(desc)
+			if SpoofConfig.Enabled then
+				task.defer(applyToGuiObject, desc)
+			end
+		end)
+	end)
+
+	LocalPlayer.CharacterAdded:Connect(function(char)
+		task.wait(0.25)
+		if SpoofConfig.Enabled then
+			scanRoots()
+			char.DescendantAdded:Connect(function(desc)
+				task.defer(applyToGuiObject, desc)
+			end)
+		end
+	end)
+end
+
+hookDescendantWatchers()
+applyIdentityAndVerifiedSpoof()
+
+-- Periodic refresh for tabs/leaderboards that overwrite Text dynamically
+task.spawn(function()
+	while true do
+		task.wait(1.5)
+		if SpoofConfig.Enabled then
+			scanRoots()
+		end
+	end
+end)
