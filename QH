@@ -7,6 +7,9 @@ local TweenService = game:GetService("TweenService")
 local Lighting = game:GetService("Lighting")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
+local Stats = pcall(function()
+	return game:GetService("Stats")
+end) and game:GetService("Stats") or nil
 local VirtualUser = pcall(function()
 	return game:GetService("VirtualUser")
 end) and game:GetService("VirtualUser") or nil
@@ -16,6 +19,9 @@ local VERIFIED_GLYPH = utf8.char(0xE000)
 local CONFIG_FOLDER = "QwantHub"
 local CONFIG_FILE = CONFIG_FOLDER .. "/qwant_config.json"
 
+-- ============================================================
+-- 1. GLOBAL STATE & CONFIGURATION
+-- ============================================================
 local State = {
 	-- Silent Aim & Hitbox Expander
 	SilentAim = false,
@@ -45,13 +51,15 @@ local State = {
 	TeamCheck = true,
 	VisibleCheck = true,
 
-	-- Visuals (ESP)
+	-- Visuals (ESP & HUD)
 	ESP = false,
 	BoxESP = false,
+	HealthBarESP = false,
 	SkeletonESP = false,
 	TracerESP = false,
 	NameTagESP = false,
 	Fullbright = false,
+	StatsHud = false,
 
 	-- Player Modifications
 	Fly = false,
@@ -87,7 +95,13 @@ local isUnloaded = false
 local inInternalRaycast = false
 local oldNamecallHook = nil
 local connections = {}
-local fovCircleGui, silentFovFrame, aimbotFovFrame, windowRef
+local fovCircleGui = nil
+local silentFovFrame = nil
+local aimbotFovFrame = nil
+local statsGui = nil
+local statsLabel = nil
+local windowRef = nil
+local spectateIndex = 0
 
 local function trackConn(conn)
 	if conn then
@@ -110,6 +124,11 @@ local function getRoot(model)
 	return (root and root:IsA("BasePart")) and root or nil
 end
 
+local function getLoaderUsername()
+	local raw = (State.SpoofUsername and State.SpoofName ~= "" and State.SpoofName) or LocalPlayer.Name
+	return string.gsub(tostring(raw), "^@", "")
+end
+
 local function getCleanSpoofHandle()
 	local raw = (State.SpoofUsername and State.SpoofName ~= "" and State.SpoofName) or LocalPlayer.Name
 	return "@" .. string.gsub(raw, "^@", "")
@@ -130,6 +149,9 @@ local function getPanicKeyCode()
 	return (typeof(kc) == "EnumItem") and kc or Enum.KeyCode.RightShift
 end
 
+-- ============================================================
+-- 2. TARGETING, TEAM/WALL CHECKS & HITBOX EXPANDER
+-- ============================================================
 local function isTeammate(player)
 	if not player or player == LocalPlayer then
 		return false
@@ -192,7 +214,6 @@ local function resolveTargetPart(model, partMode, cam)
 		return (torso and torso:IsA("BasePart")) and torso or ((head and head:IsA("BasePart")) and head or nil)
 	end
 
-	-- "Nearest Part" to screen center
 	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 	local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 	local candidates = {}
@@ -222,11 +243,13 @@ end
 local function collectNpcModels()
 	local npcs = {}
 	local playerChars = {}
+
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr.Character then
 			playerChars[plr.Character] = true
 		end
 	end
+
 	for _, desc in ipairs(workspace:GetDescendants()) do
 		if desc:IsA("Humanoid") and desc.Health > 0 then
 			local model = desc.Parent
@@ -238,6 +261,7 @@ local function collectNpcModels()
 			end
 		end
 	end
+
 	return npcs
 end
 
@@ -249,17 +273,21 @@ local function getBestInFov(partMode, fovRadius, allowNpcs)
 
 	local vp = cam.ViewportSize
 	local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-	local bestPart, bestRoot, bestScore = nil, nil, math.huge
+	local bestPart = nil
+	local bestRoot = nil
+	local bestScore = math.huge
 
-	local function evalModel(model)
+	local function evaluateModel(model)
 		local hum = getHumanoid(model)
 		if not hum or hum.Health <= 0 then
 			return
 		end
+
 		local part = resolveTargetPart(model, partMode, cam)
 		if not (part and part:IsA("BasePart")) then
 			return
 		end
+
 		local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
 		if onScreen and screenPos.Z > 0 then
 			local dist2D = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
@@ -277,14 +305,16 @@ local function getBestInFov(partMode, fovRadius, allowNpcs)
 
 	for _, player in ipairs(Players:GetPlayers()) do
 		if isEnemyPlayer(player) and player.Character then
-			evalModel(player.Character)
+			evaluateModel(player.Character)
 		end
 	end
+
 	if allowNpcs then
 		for _, npcModel in ipairs(collectNpcModels()) do
-			evalModel(npcModel)
+			evaluateModel(npcModel)
 		end
 	end
+
 	return bestPart, bestRoot
 end
 
@@ -301,8 +331,7 @@ local function computeAiAimPoint(part, rootPart, cam)
 	return part.Position + (vel * leadTime) + microSway
 end
 
--- Hitbox Expander tracking & safe restoration
-local expandedParts = {} -- [BasePart] = { Size = Vector3, Transparency = number, CanCollide = boolean }
+local expandedParts = {}
 
 local function restoreExpandedHitboxes()
 	for part, orig in pairs(expandedParts) do
@@ -327,12 +356,17 @@ local function updateHitboxExpander()
 
 	local validParts = {}
 	local function processModel(model)
-		if not model then return end
+		if not model then
+			return
+		end
 		local hum = getHumanoid(model)
-		if not hum or hum.Health <= 0 then return end
+		if not hum or hum.Health <= 0 then
+			return
+		end
 		local target = (State.HitboxPart == "Torso")
 			and (model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso"))
 			or model:FindFirstChild("Head")
+
 		if target and target:IsA("BasePart") then
 			validParts[target] = true
 			if not expandedParts[target] then
@@ -355,6 +389,7 @@ local function updateHitboxExpander()
 			processModel(plr.Character)
 		end
 	end
+
 	if State.HitboxNPCs then
 		for _, npc in ipairs(collectNpcModels()) do
 			processModel(npc)
@@ -375,18 +410,29 @@ local function updateHitboxExpander()
 	end
 end
 
+-- ============================================================
+-- 3. CLIENT SPOOFERS, ESC/UI SYNC, CONFIG & HOOKS
+-- ============================================================
 local function cleanupLegacyBlueOverhead(character)
 	local char = character or LocalPlayer.Character
-	if not char then return end
+	if not char then
+		return
+	end
 	local head = char:FindFirstChild("Head")
 	if head then
 		local old = head:FindFirstChild("QwantVerifiedOverhead")
-		if old then pcall(function() old:Destroy() end) end
+		if old then
+			pcall(function()
+				old:Destroy()
+			end)
+		end
 	end
 end
 
 local function applyClientIdentitySync()
-	if isUnloaded then return end
+	if isUnloaded then
+		return
+	end
 	cleanupLegacyBlueOverhead(LocalPlayer.Character)
 
 	local realUser = LocalPlayer.Name
@@ -395,8 +441,18 @@ local function applyClientIdentitySync()
 	local finalDisp = getSpoofedDisplay()
 
 	local roots = {}
-	pcall(function() local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui"); if pg then table.insert(roots, pg) end end)
-	pcall(function() local cg = game:GetService("CoreGui"); if cg then table.insert(roots, cg) end end)
+	pcall(function()
+		local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		if pg then
+			table.insert(roots, pg)
+		end
+	end)
+	pcall(function()
+		local cg = game:GetService("CoreGui")
+		if cg then
+			table.insert(roots, cg)
+		end
+	end)
 
 	for _, root in ipairs(roots) do
 		pcall(function()
@@ -430,22 +486,39 @@ local function applyClientIdentitySync()
 		end)
 	end
 end
-
 local function applyLocalAvatarSpoof(character)
-	if isUnloaded or not State.SpoofAvatar then return end
+	if isUnloaded or not State.SpoofAvatar then
+		return
+	end
 	task.spawn(function()
 		local char = character or LocalPlayer.Character
 		local hum = getHumanoid(char)
 		local targetId = tonumber(State.AvatarUserId)
-		if not hum or not targetId or targetId <= 0 then return end
-		local ok, desc = pcall(function() return Players:GetHumanoidDescriptionFromUserId(targetId) end)
+		if not hum or not targetId or targetId <= 0 then
+			return
+		end
+		local ok, desc = pcall(function()
+			return Players:GetHumanoidDescriptionFromUserId(targetId)
+		end)
 		if ok and desc and hum.Parent and not isUnloaded then
-			pcall(function() hum:ApplyDescription(desc) end)
+			pcall(function()
+				hum:ApplyDescription(desc)
+			end)
 		end
 	end)
 end
+
 local telemetryPatterns = {
-	"anticheat", "ac_", "kick", "ban", "log", "report", "telemetry", "check", "verify", "exploit",
+	"anticheat",
+	"ac_",
+	"kick",
+	"ban",
+	"log",
+	"report",
+	"telemetry",
+	"check",
+	"verify",
+	"exploit",
 }
 
 local function isTelemetryRemote(inst)
@@ -477,10 +550,15 @@ pcall(function()
 
 		if self == LocalPlayer then
 			if State.SpoofUsername then
-				if key == "Name" then return getCleanSpoofHandle() end
-				if key == "DisplayName" then return getSpoofedDisplay() end
-				if key == "UserId" then return State.SpoofUserId end
-				if key == "AccountAge" then return State.SpoofAccountAge end
+				if key == "Name" then
+					return getCleanSpoofHandle()
+				elseif key == "DisplayName" then
+					return getSpoofedDisplay()
+				elseif key == "UserId" then
+					return State.SpoofUserId
+				elseif key == "AccountAge" then
+					return State.SpoofAccountAge
+				end
 			end
 			if State.SpoofVerified and (key == "HasVerifiedBadge" or key == "VerifiedBadge") then
 				return true
@@ -490,8 +568,11 @@ pcall(function()
 		if State.SpoofHumanoidStats and typeof(self) == "Instance" and self:IsA("Humanoid") then
 			local myHum = getHumanoid()
 			if myHum and self == myHum then
-				if key == "WalkSpeed" then return State.SpoofedWalkSpeed end
-				if key == "JumpPower" then return State.SpoofedJumpPower end
+				if key == "WalkSpeed" then
+					return State.SpoofedWalkSpeed
+				elseif key == "JumpPower" then
+					return State.SpoofedJumpPower
+				end
 			end
 		end
 
@@ -580,7 +661,6 @@ pcall(function()
 	oldNamecallHook = prevNamecall
 end)
 
--- Config Save / Load helpers
 local function saveConfig()
 	if typeof(writefile) ~= "function" then
 		warn("Qwant Hub: writefile not available on this executor")
@@ -626,7 +706,7 @@ local function loadConfig()
 	return true
 end
 -- ============================================================
--- 4. ROBLOX LOADER SCREEN (CLEANED BEFORE WINDUI)
+-- 4. ROBLOX LOADER SCREEN & STATS HUD
 -- ============================================================
 local function getUiContainer()
 	local ok, container = pcall(function()
@@ -674,7 +754,7 @@ local function runRobloxLoader()
 	label.Font = Enum.Font.GothamMedium
 	label.TextSize = 18
 	label.TextColor3 = Color3.fromRGB(220, 220, 220)
-	label.Text = "Roblox Loader"
+	label.Text = "Welcome " .. getLoaderUsername() .. " To QwantHub"
 	label.TextTransparency = 1
 	label.Parent = bg
 
@@ -693,7 +773,9 @@ local function runRobloxLoader()
 				TweenService:Create(label, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { TextColor3 = c1 }):Play()
 			end)
 			task.wait(0.6)
-			if not pulsing then break end
+			if not pulsing then
+				break
+			end
 			pcall(function()
 				TweenService:Create(label, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { TextColor3 = Color3.fromRGB(255, 255, 255) }):Play()
 			end)
@@ -713,19 +795,54 @@ local function runRobloxLoader()
 	end)
 
 	task.wait(0.35)
-	pcall(function() gui:Destroy() end)
-	pcall(function() blur:Destroy() end)
+	pcall(function()
+		gui:Destroy()
+	end)
+	pcall(function()
+		blur:Destroy()
+	end)
 	for _, extraBlur in ipairs(Lighting:GetChildren()) do
 		if extraBlur:IsA("BlurEffect") and extraBlur.Name == "QwantBlur" then
-			pcall(function() extraBlur:Destroy() end)
+			pcall(function()
+				extraBlur:Destroy()
+			end)
 		end
 	end
 end
 
 runRobloxLoader()
 
+local function ensureStatsHud()
+	if statsGui and statsLabel then
+		return
+	end
+	statsGui = Instance.new("ScreenGui")
+	statsGui.Name = "QwantStatsHud"
+	statsGui.IgnoreGuiInset = true
+	statsGui.ResetOnSpawn = false
+	statsGui.DisplayOrder = 50
+	statsGui.Parent = getUiContainer()
+
+	statsLabel = Instance.new("TextLabel")
+	statsLabel.Size = UDim2.fromOffset(220, 24)
+	statsLabel.Position = UDim2.new(1, -230, 0, 12)
+	statsLabel.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+	statsLabel.BackgroundTransparency = 0.35
+	statsLabel.TextColor3 = Color3.fromRGB(240, 240, 245)
+	statsLabel.Font = Enum.Font.GothamMedium
+	statsLabel.TextSize = 13
+	statsLabel.Visible = false
+	statsLabel.Parent = statsGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = statsLabel
+end
+
+ensureStatsHud()
+
 -- ============================================================
--- 5. VISUALS: FOV RINGS, HIGHLIGHT, BOX, SKELETON, TRACERS & FULLBRIGHT
+-- 5. VISUALS: FOV RINGS, HIGHLIGHT, BOX, HEALTH, SKELETON, TRACERS & FULLBRIGHT
 -- ============================================================
 fovCircleGui = Instance.new("ScreenGui")
 fovCircleGui.Name = "QwantFOVCircleGui"
@@ -759,9 +876,11 @@ aimbotFovFrame = makeCircle("AimbotFOV", Color3.fromRGB(50, 170, 255))
 
 local espHighlights = {}
 local boxObjects = {}
+local healthBgObjects = {}
+local healthFillObjects = {}
 local tracerObjects = {}
 local nameTagObjects = {}
-local skeletonObjects = {} -- [Player] = { Line, ... }
+local skeletonObjects = {}
 
 local SKELETON_BONES = {
 	{ "Head", { "UpperTorso", "Torso" } },
@@ -777,7 +896,9 @@ local SKELETON_BONES = {
 }
 
 local function findBonePart(model, spec)
-	if not model then return nil end
+	if not model then
+		return nil
+	end
 	if typeof(spec) == "string" then
 		local p = model:FindFirstChild(spec)
 		return (p and p:IsA("BasePart")) and p or nil
@@ -793,28 +914,62 @@ end
 
 local function clearEsp()
 	for plr, hl in pairs(espHighlights) do
-		if hl then pcall(function() hl:Destroy() end) end
+		if hl then
+			pcall(function()
+				hl:Destroy()
+			end)
+		end
 		espHighlights[plr] = nil
 	end
 end
 
 local function clearBoxes()
 	for plr, sq in pairs(boxObjects) do
-		if sq then pcall(function() sq:Remove() end) end
+		if sq then
+			pcall(function()
+				sq:Remove()
+			end)
+		end
 		boxObjects[plr] = nil
+	end
+end
+local function clearHealthBars()
+	for plr, bg in pairs(healthBgObjects) do
+		if bg then
+			pcall(function()
+				bg:Remove()
+			end)
+		end
+		healthBgObjects[plr] = nil
+	end
+	for plr, fg in pairs(healthFillObjects) do
+		if fg then
+			pcall(function()
+				fg:Remove()
+			end)
+		end
+		healthFillObjects[plr] = nil
 	end
 end
 
 local function clearTracers()
 	for plr, line in pairs(tracerObjects) do
-		if line then pcall(function() line:Remove() end) end
+		if line then
+			pcall(function()
+				line:Remove()
+			end)
+		end
 		tracerObjects[plr] = nil
 	end
 end
 
 local function clearNameTags()
 	for plr, lbl in pairs(nameTagObjects) do
-		if lbl then pcall(function() lbl:Remove() end) end
+		if lbl then
+			pcall(function()
+				lbl:Remove()
+			end)
+		end
 		nameTagObjects[plr] = nil
 	end
 end
@@ -823,7 +978,9 @@ local function clearSkeletons()
 	for plr, lines in pairs(skeletonObjects) do
 		if typeof(lines) == "table" then
 			for _, ln in ipairs(lines) do
-				pcall(function() ln:Remove() end)
+				pcall(function()
+					ln:Remove()
+				end)
 			end
 		end
 		skeletonObjects[plr] = nil
@@ -831,12 +988,48 @@ local function clearSkeletons()
 end
 
 local function cleanupPlayerVisuals(plr)
-	if espHighlights[plr] then pcall(function() espHighlights[plr]:Destroy() end); espHighlights[plr] = nil end
-	if boxObjects[plr] then pcall(function() boxObjects[plr]:Remove() end); boxObjects[plr] = nil end
-	if tracerObjects[plr] then pcall(function() tracerObjects[plr]:Remove() end); tracerObjects[plr] = nil end
-	if nameTagObjects[plr] then pcall(function() nameTagObjects[plr]:Remove() end); nameTagObjects[plr] = nil end
+	if espHighlights[plr] then
+		pcall(function()
+			espHighlights[plr]:Destroy()
+		end)
+		espHighlights[plr] = nil
+	end
+	if boxObjects[plr] then
+		pcall(function()
+			boxObjects[plr]:Remove()
+		end)
+		boxObjects[plr] = nil
+	end
+	if healthBgObjects[plr] then
+		pcall(function()
+			healthBgObjects[plr]:Remove()
+		end)
+		healthBgObjects[plr] = nil
+	end
+	if healthFillObjects[plr] then
+		pcall(function()
+			healthFillObjects[plr]:Remove()
+		end)
+		healthFillObjects[plr] = nil
+	end
+	if tracerObjects[plr] then
+		pcall(function()
+			tracerObjects[plr]:Remove()
+		end)
+		tracerObjects[plr] = nil
+	end
+	if nameTagObjects[plr] then
+		pcall(function()
+			nameTagObjects[plr]:Remove()
+		end)
+		nameTagObjects[plr] = nil
+	end
 	if skeletonObjects[plr] then
-		for _, ln in ipairs(skeletonObjects[plr]) do pcall(function() ln:Remove() end) end
+		for _, ln in ipairs(skeletonObjects[plr]) do
+			pcall(function()
+				ln:Remove()
+			end)
+		end
 		skeletonObjects[plr] = nil
 	end
 end
@@ -855,41 +1048,129 @@ local savedLighting = {
 local function setFullbright(enabled)
 	local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
 	if enabled then
-		pcall(function() Lighting.Ambient = Color3.new(1, 1, 1) end)
-		pcall(function() Lighting.OutdoorAmbient = Color3.new(1, 1, 1) end)
-		pcall(function() Lighting.Brightness = 3 end)
-		pcall(function() Lighting.ClockTime = 14 end)
-		pcall(function() Lighting.GlobalShadows = false end)
-		pcall(function() Lighting.FogEnd = 100000 end)
-		if atmo then pcall(function() atmo.Density = 0 end) end
+		pcall(function()
+			Lighting.Ambient = Color3.new(1, 1, 1)
+		end)
+		pcall(function()
+			Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
+		end)
+		pcall(function()
+			Lighting.Brightness = 3
+		end)
+		pcall(function()
+			Lighting.ClockTime = 14
+		end)
+		pcall(function()
+			Lighting.GlobalShadows = false
+		end)
+		pcall(function()
+			Lighting.FogEnd = 100000
+		end)
+		if atmo then
+			pcall(function()
+				atmo.Density = 0
+			end)
+		end
 	else
-		pcall(function() Lighting.Ambient = savedLighting.Ambient end)
-		pcall(function() Lighting.OutdoorAmbient = savedLighting.OutdoorAmbient end)
-		pcall(function() Lighting.Brightness = savedLighting.Brightness end)
-		pcall(function() Lighting.ClockTime = savedLighting.ClockTime end)
-		pcall(function() Lighting.GlobalShadows = savedLighting.GlobalShadows end)
-		pcall(function() Lighting.FogEnd = savedLighting.FogEnd end)
-		if atmo then pcall(function() atmo.Density = 0.395 end) end
+		pcall(function()
+			Lighting.Ambient = savedLighting.Ambient
+		end)
+		pcall(function()
+			Lighting.OutdoorAmbient = savedLighting.OutdoorAmbient
+		end)
+		pcall(function()
+			Lighting.Brightness = savedLighting.Brightness
+		end)
+		pcall(function()
+			Lighting.ClockTime = savedLighting.ClockTime
+		end)
+		pcall(function()
+			Lighting.GlobalShadows = savedLighting.GlobalShadows
+		end)
+		pcall(function()
+			Lighting.FogEnd = savedLighting.FogEnd
+		end)
+		if atmo then
+			pcall(function()
+				atmo.Density = 0.395
+			end)
+		end
 	end
 end
+
 -- ============================================================
 -- 6. AIMBOT, ESP RENDERING, MOBILE 3D FLY & PLAYER LOOPS
 -- ============================================================
 local flyVelocity = nil
 local flyGyro = nil
 local mobileAscend = false
+local fpsAccum = 0
+local fpsFrames = 0
+local currentFps = 60
 
 local function stopFly()
-	if flyVelocity then pcall(function() flyVelocity:Destroy() end); flyVelocity = nil end
-	if flyGyro then pcall(function() flyGyro:Destroy() end); flyGyro = nil end
+	if flyVelocity then
+		pcall(function()
+			flyVelocity:Destroy()
+		end)
+		flyVelocity = nil
+	end
+	if flyGyro then
+		pcall(function()
+			flyGyro:Destroy()
+		end)
+		flyGyro = nil
+	end
 end
 
 local function applyCharacterStats(char)
 	local hum = getHumanoid(char)
 	if hum then
 		pcall(function()
+			hum.UseJumpPower = true
 			hum.WalkSpeed = State.WalkSpeed
 			hum.JumpPower = State.JumpPower
+		end)
+	end
+end
+
+local function resetCameraToLocal()
+	spectateIndex = 0
+	local cam = getCamera()
+	local hum = getHumanoid(LocalPlayer.Character)
+	if cam and hum then
+		pcall(function()
+			cam.CameraSubject = hum
+			cam.CameraType = Enum.CameraType.Custom
+		end)
+	end
+end
+
+local function cycleSpectateTarget()
+	local cam = getCamera()
+	if not cam then
+		return
+	end
+	local candidates = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and plr.Character and getHumanoid(plr.Character) then
+			table.insert(candidates, plr)
+		end
+	end
+	if #candidates == 0 then
+		resetCameraToLocal()
+		return
+	end
+	spectateIndex = (spectateIndex % (#candidates + 1)) + 1
+	if spectateIndex > #candidates then
+		resetCameraToLocal()
+		return
+	end
+	local targetHum = getHumanoid(candidates[spectateIndex].Character)
+	if targetHum then
+		pcall(function()
+			cam.CameraType = Enum.CameraType.Follow
+			cam.CameraSubject = targetHum
 		end)
 	end
 end
@@ -904,24 +1185,34 @@ trackConn(LocalPlayer.CharacterAdded:Connect(function(char)
 		applyCharacterStats(char)
 		applyLocalAvatarSpoof(char)
 		applyClientIdentitySync()
+		resetCameraToLocal()
 	end
 end))
-
 trackConn(UserInputService.JumpRequest:Connect(function()
-	if isUnloaded then return end
+	if isUnloaded then
+		return
+	end
 	if State.Fly and UserInputService.TouchEnabled then
 		mobileAscend = true
-		task.delay(0.18, function() mobileAscend = false end)
+		task.delay(0.18, function()
+			mobileAscend = false
+		end)
 	end
-	if not State.InfJump then return end
+	if not State.InfJump then
+		return
+	end
 	local hum = getHumanoid()
 	if hum and hum.Health > 0 then
-		pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+		pcall(function()
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end)
 	end
 end))
 
 trackConn(LocalPlayer.Idled:Connect(function()
-	if isUnloaded or not State.AntiAFK then return end
+	if isUnloaded or not State.AntiAFK then
+		return
+	end
 	pcall(function()
 		if VirtualUser then
 			VirtualUser:CaptureController()
@@ -931,7 +1222,9 @@ trackConn(LocalPlayer.Idled:Connect(function()
 end))
 
 trackConn(RunService.Stepped:Connect(function()
-	if isUnloaded then return end
+	if isUnloaded then
+		return
+	end
 	local char = LocalPlayer.Character
 	if State.Noclip and char then
 		for _, part in ipairs(char:GetDescendants()) do
@@ -943,9 +1236,35 @@ trackConn(RunService.Stepped:Connect(function()
 	updateHitboxExpander()
 end))
 
-trackConn(RunService.RenderStepped:Connect(function()
-	if isUnloaded then return end
+trackConn(RunService.RenderStepped:Connect(function(dt)
+	if isUnloaded then
+		return
+	end
 	local cam = getCamera()
+
+	fpsAccum += (dt or 0)
+	fpsFrames += 1
+	if fpsAccum >= 0.5 then
+		currentFps = math.max(1, math.floor((fpsFrames / fpsAccum) + 0.5))
+		fpsAccum = 0
+		fpsFrames = 0
+	end
+
+	if statsLabel then
+		statsLabel.Visible = State.StatsHud
+		if State.StatsHud then
+			local pingVal = State.SpoofPing and State.TargetPingMs or 0
+			if not State.SpoofPing and Stats then
+				pcall(function()
+					local netItem = Stats.Network and Stats.Network.ServerStatsItem and Stats.Network.ServerStatsItem["Data Ping"]
+					if netItem then
+						pingVal = math.floor(tonumber(netItem:GetValue()) or 0)
+					end
+				end)
+			end
+			statsLabel.Text = string.format("  FPS: %d  |  Ping: %dms", currentFps, pingVal)
+		end
+	end
 
 	if silentFovFrame and aimbotFovFrame then
 		if cam then
@@ -968,7 +1287,6 @@ trackConn(RunService.RenderStepped:Connect(function()
 		end
 	end
 
-	-- Aimbot modes: Linear, AI, Instant lock
 	if State.Aimbot and cam then
 		local part, rootPart = getBestInFov(State.AimbotPart, State.AimbotFOV, State.AimbotNPCs)
 		if part and part:IsA("BasePart") then
@@ -984,55 +1302,116 @@ trackConn(RunService.RenderStepped:Connect(function()
 		end
 	end
 
-	-- Highlight ESP
 	if not State.ESP then
-		if next(espHighlights) ~= nil then clearEsp() end
+		if next(espHighlights) ~= nil then
+			clearEsp()
+		end
 	else
 		for _, plr in ipairs(Players:GetPlayers()) do
 			local char, root, hum = plr.Character, getRoot(plr.Character), getHumanoid(plr.Character)
 			if isEnemyPlayer(plr) and char and root and hum and hum.Health > 0 then
 				local existing = espHighlights[plr]
 				if not existing or existing.Parent ~= char then
-					if existing then pcall(function() existing:Destroy() end) end
+					if existing then
+						pcall(function()
+							existing:Destroy()
+						end)
+					end
 					local hl = Instance.new("Highlight")
-					hl.Name = "QwantESP"; hl.Adornee = char; hl.FillColor = Color3.fromRGB(230, 30, 30)
-					hl.OutlineColor = Color3.fromRGB(255, 255, 255); hl.FillTransparency = 0.5; hl.Parent = char
+					hl.Name = "QwantESP"
+					hl.Adornee = char
+					hl.FillColor = Color3.fromRGB(230, 30, 30)
+					hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+					hl.FillTransparency = 0.5
+					hl.Parent = char
 					espHighlights[plr] = hl
 				end
 			elseif espHighlights[plr] then
-				pcall(function() espHighlights[plr]:Destroy() end)
+				pcall(function()
+					espHighlights[plr]:Destroy()
+				end)
 				espHighlights[plr] = nil
 			end
 		end
 	end
 
-	-- Drawing Box ESP, Skeleton ESP, Name/Distance & Tracer Lines
 	if typeof(Drawing) == "table" and typeof(Drawing.new) == "function" then
-		if not State.BoxESP or not cam then
+		if (not State.BoxESP and not State.HealthBarESP) or not cam then
 			clearBoxes()
+			clearHealthBars()
 		else
 			for _, plr in ipairs(Players:GetPlayers()) do
 				local char, root, hum = plr.Character, getRoot(plr.Character), getHumanoid(plr.Character)
+				local valid = isEnemyPlayer(plr) and char and root and hum and hum.Health > 0
 				local box = boxObjects[plr]
-				if isEnemyPlayer(plr) and char and root and hum and hum.Health > 0 then
-					if not box then
-						box = Drawing.new("Square"); box.Thickness = 1.5; box.Filled = false; box.Color = Color3.fromRGB(255, 60, 60)
-						boxObjects[plr] = box
-					end
-					local centerPos, centerOn = cam:WorldToViewportPoint(root.Position)
+				local hBg = healthBgObjects[plr]
+				local hFg = healthFillObjects[plr]
+
+				if valid then
+					local centerPos = cam:WorldToViewportPoint(root.Position)
 					local topPos, topOn = cam:WorldToViewportPoint(root.Position + Vector3.new(0, 2.8, 0))
 					local botPos, botOn = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 3.2, 0))
-					if centerOn and (topOn or botOn) and topPos.Z > 0 and botPos.Z > 0 then
+					local visibleBox = (topOn or botOn) and topPos.Z > 0 and botPos.Z > 0
+
+					if visibleBox then
 						local h = math.max(12, math.abs(botPos.Y - topPos.Y))
 						local w = h * 0.58
-						box.Size = Vector2.new(w, h)
-						box.Position = Vector2.new(centerPos.X - (w * 0.5), math.min(topPos.Y, botPos.Y))
-						box.Visible = true
+						local xLeft = centerPos.X - (w * 0.5)
+						local yTop = math.min(topPos.Y, botPos.Y)
+
+						if State.BoxESP then
+							if not box then
+								box = Drawing.new("Square")
+								box.Thickness = 1.5
+								box.Filled = false
+								box.Color = Color3.fromRGB(255, 60, 60)
+								boxObjects[plr] = box
+							end
+							box.Size = Vector2.new(w, h)
+							box.Position = Vector2.new(xLeft, yTop)
+							box.Visible = true
+						elseif box then
+							box.Visible = false
+						end
+
+						if State.HealthBarESP then
+							local maxHp = math.max(1, hum.MaxHealth)
+							local ratio = math.clamp(hum.Health / maxHp, 0, 1)
+							if not hBg then
+								hBg = Drawing.new("Square")
+								hBg.Thickness = 1
+								hBg.Filled = true
+								hBg.Color = Color3.fromRGB(20, 20, 20)
+								healthBgObjects[plr] = hBg
+							end
+							if not hFg then
+								hFg = Drawing.new("Square")
+								hFg.Thickness = 1
+								hFg.Filled = true
+								healthFillObjects[plr] = hFg
+							end
+							hBg.Size = Vector2.new(4, h)
+							hBg.Position = Vector2.new(xLeft - 7, yTop)
+							hBg.Visible = true
+
+							local fillH = math.max(2, h * ratio)
+							hFg.Size = Vector2.new(2, fillH)
+							hFg.Position = Vector2.new(xLeft - 6, yTop + (h - fillH))
+							hFg.Color = Color3.fromRGB(math.floor(255 * (1 - ratio)), math.floor(220 * ratio), 60)
+							hFg.Visible = true
+						else
+							if hBg then hBg.Visible = false end
+							if hFg then hFg.Visible = false end
+						end
 					else
-						box.Visible = false
+						if box then box.Visible = false end
+						if hBg then hBg.Visible = false end
+						if hFg then hFg.Visible = false end
 					end
-				elseif box then
-					box.Visible = false
+				else
+					if box then box.Visible = false end
+					if hBg then hBg.Visible = false end
+					if hFg then hFg.Visible = false end
 				end
 			end
 		end
@@ -1057,8 +1436,7 @@ trackConn(RunService.RenderStepped:Connect(function()
 					end
 					for idx, bone in ipairs(SKELETON_BONES) do
 						local ln = lines[idx]
-						local pA = findBonePart(char, bone[1])
-						local pB = findBonePart(char, bone[2])
+						local pA, pB = findBonePart(char, bone[1]), findBonePart(char, bone[2])
 						if ln and pA and pB then
 							local aPos, aOn = cam:WorldToViewportPoint(pA.Position)
 							local bPos, bOn = cam:WorldToViewportPoint(pB.Position)
@@ -1074,7 +1452,9 @@ trackConn(RunService.RenderStepped:Connect(function()
 						end
 					end
 				elseif lines then
-					for _, ln in ipairs(lines) do ln.Visible = false end
+					for _, ln in ipairs(lines) do
+						ln.Visible = false
+					end
 				end
 			end
 		end
@@ -1087,7 +1467,11 @@ trackConn(RunService.RenderStepped:Connect(function()
 				local tag = nameTagObjects[plr]
 				if isEnemyPlayer(plr) and root and hum and hum.Health > 0 then
 					if not tag then
-						tag = Drawing.new("Text"); tag.Size = 14; tag.Center = true; tag.Outline = true; tag.Color = Color3.fromRGB(255, 255, 255)
+						tag = Drawing.new("Text")
+						tag.Size = 14
+						tag.Center = true
+						tag.Outline = true
+						tag.Color = Color3.fromRGB(255, 255, 255)
 						nameTagObjects[plr] = tag
 					end
 					local headPos, onScreen = cam:WorldToViewportPoint(root.Position + Vector3.new(0, 3.4, 0))
@@ -1115,11 +1499,15 @@ trackConn(RunService.RenderStepped:Connect(function()
 					local pos, onScreen = cam:WorldToViewportPoint(root.Position)
 					local line = tracerObjects[plr]
 					if not line then
-						line = Drawing.new("Line"); line.Thickness = 1.5; line.Color = Color3.fromRGB(255, 80, 80)
+						line = Drawing.new("Line")
+						line.Thickness = 1.5
+						line.Color = Color3.fromRGB(255, 80, 80)
 						tracerObjects[plr] = line
 					end
 					if onScreen and pos.Z > 0 then
-						line.From = bottomCenter; line.To = Vector2.new(pos.X, pos.Y); line.Visible = true
+						line.From = bottomCenter
+						line.To = Vector2.new(pos.X, pos.Y)
+						line.Visible = true
 					else
 						line.Visible = false
 					end
@@ -1130,23 +1518,33 @@ trackConn(RunService.RenderStepped:Connect(function()
 		end
 	end
 end))
+
 trackConn(RunService.Heartbeat:Connect(function()
-	if isUnloaded then return end
+	if isUnloaded then
+		return
+	end
 	local char, root, hum = LocalPlayer.Character, getRoot(LocalPlayer.Character), getHumanoid(LocalPlayer.Character)
 	if not State.Fly or not char or not root or not hum or hum.Health <= 0 then
 		stopFly()
 		return
 	end
 
-	pcall(function() hum.PlatformStand = false end)
+	pcall(function()
+		hum.PlatformStand = false
+	end)
 
 	if not flyVelocity or flyVelocity.Parent ~= root then
 		stopFly()
 		flyVelocity = Instance.new("BodyVelocity")
-		flyVelocity.Name = "QwantFlyVel"; flyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge); flyVelocity.Parent = root
+		flyVelocity.Name = "QwantFlyVel"
+		flyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+		flyVelocity.Parent = root
 
 		flyGyro = Instance.new("BodyGyro")
-		flyGyro.Name = "QwantFlyGyro"; flyGyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge); flyGyro.P = 9e4; flyGyro.Parent = root
+		flyGyro.Name = "QwantFlyGyro"
+		flyGyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+		flyGyro.P = 9e4
+		flyGyro.Parent = root
 	end
 
 	local cam = getCamera()
@@ -1203,9 +1601,10 @@ local function serverHop()
 	end)
 end
 
--- Panic Key / Killswitch & Full Unload
 local function panicUnload()
-	if isUnloaded then return end
+	if isUnloaded then
+		return
+	end
 	isUnloaded = true
 
 	for k in pairs(State) do
@@ -1214,10 +1613,12 @@ local function panicUnload()
 		end
 	end
 
+	resetCameraToLocal()
 	stopFly()
 	restoreExpandedHitboxes()
 	clearEsp()
 	clearBoxes()
+	clearHealthBars()
 	clearSkeletons()
 	clearNameTags()
 	clearTracers()
@@ -1230,6 +1631,7 @@ local function panicUnload()
 	table.clear(connections)
 
 	if fovCircleGui then pcall(function() fovCircleGui:Destroy() end); fovCircleGui = nil end
+	if statsGui then pcall(function() statsGui:Destroy() end); statsGui = nil; statsLabel = nil end
 	for _, b in ipairs(Lighting:GetChildren()) do
 		if b:IsA("BlurEffect") and b.Name == "QwantBlur" then pcall(function() b:Destroy() end) end
 	end
@@ -1242,8 +1644,19 @@ local function panicUnload()
 	end
 end
 
+local function applyConfigToUi()
+	applyCharacterStats(LocalPlayer.Character)
+	setFullbright(State.Fullbright)
+	applyClientIdentitySync()
+	if not State.Fly then stopFly() end
+	if not State.HitboxExpander then restoreExpandedHitboxes() end
+	if statsLabel then statsLabel.Visible = State.StatsHud end
+end
+
 trackConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if isUnloaded then return end
+	if isUnloaded then
+		return
+	end
 	if input.KeyCode == Enum.KeyCode.Escape then
 		task.delay(0.15, applyClientIdentitySync)
 	elseif not gameProcessed and input.KeyCode == getPanicKeyCode() then
@@ -1258,11 +1671,21 @@ local okWind, WindUI = pcall(function()
 	local fn = loadstring(src)
 	return fn and fn() or nil
 end)
-if not okWind or not WindUI then warn("Qwant Hub: WindUI failed to load"); return end
+if not okWind or not WindUI then
+	warn("Qwant Hub: WindUI failed to load")
+	return
+end
 
 local Window = WindUI:CreateWindow({
-	Title = "Qwant Hub", Icon = "star", Author = "by LarpedbyJayden", Folder = "QwantHub",
-	Size = UDim2.fromOffset(620, 500), Transparent = true, Theme = "Dark", SideBarWidth = 200, HasOutline = true,
+	Title = "Qwant Hub",
+	Icon = "star",
+	Author = "by LarpedbyJayden",
+	Folder = "QwantHub",
+	Size = UDim2.fromOffset(620, 500),
+	Transparent = true,
+	Theme = "Dark",
+	SideBarWidth = 200,
+	HasOutline = true,
 })
 windowRef = Window
 
@@ -1298,49 +1721,5 @@ AimbotSec:Slider({ Title = "Aimbot FOV Radius", Step = 1, Value = { Min = 20, Ma
 AimbotSec:Slider({ Title = "Tracing Smoothness %", Step = 1, Value = { Min = 5, Max = 100, Default = math.floor(State.AimbotSmoothness * 100) }, Callback = function(v) local r = typeof(v) == "table" and (v.Value or v.Default or 25) or v; State.AimbotSmoothness = (tonumber(r) or 25) / 100 end })
 AimbotSec:Slider({ Title = "AI Lead Factor (ms x10)", Step = 1, Value = { Min = 0, Max = 40, Default = math.floor(State.AimbotPrediction * 100) }, Callback = function(v) local r = typeof(v) == "table" and (v.Value or v.Default or 14) or v; State.AimbotPrediction = (tonumber(r) or 14) / 100 end })
 
-local VisualSection = VisualTab:Section({ Title = "ESP & Fullbright" })
-VisualSection:Toggle({ Title = "Player Highlight / Chams", Default = State.ESP, Callback = function(v) State.ESP = v end })
-VisualSection:Toggle({ Title = "Box ESP", Default = State.BoxESP, Callback = function(v) State.BoxESP = v end })
-VisualSection:Toggle({ Title = "Skeleton ESP", Default = State.SkeletonESP, Callback = function(v) State.SkeletonESP = v end })
-VisualSection:Toggle({ Title = "Name & Distance ESP", Default = State.NameTagESP, Callback = function(v) State.NameTagESP = v end })
-VisualSection:Toggle({ Title = "Tracer Lines", Default = State.TracerESP, Callback = function(v) State.TracerESP = v end })
-VisualSection:Toggle({ Title = "Fullbright", Default = State.Fullbright, Callback = function(v) State.Fullbright = v; setFullbright(v) end })
-
-local PlayerSection = PlayerTab:Section({ Title = "Movement & Anti-AFK" })
-PlayerSection:Toggle({ Title = "Fly (Mobile + PC)", Default = State.Fly, Callback = function(v) State.Fly = v; if not v then stopFly() end end })
-PlayerSection:Slider({ Title = "Fly Speed", Step = 1, Value = { Min = 10, Max = 300, Default = State.FlySpeed }, Callback = function(v) State.FlySpeed = typeof(v) == "table" and (v.Value or v.Default or State.FlySpeed) or v end })
-PlayerSection:Toggle({ Title = "Noclip", Default = State.Noclip, Callback = function(v) State.Noclip = v end })
-PlayerSection:Toggle({ Title = "Infinite Jump", Default = State.InfJump, Callback = function(v) State.InfJump = v end })
-PlayerSection:Slider({ Title = "WalkSpeed", Step = 1, Value = { Min = 16, Max = 150, Default = State.WalkSpeed }, Callback = function(v) local val = typeof(v) == "table" and (v.Value or v.Default or State.WalkSpeed) or v; State.WalkSpeed = val; local hum = getHumanoid(); if hum then hum.WalkSpeed = val end end })
-PlayerSection:Slider({ Title = "JumpPower", Step = 1, Value = { Min = 50, Max = 200, Default = State.JumpPower }, Callback = function(v) local val = typeof(v) == "table" and (v.Value or v.Default or State.JumpPower) or v; State.JumpPower = val; local hum = getHumanoid(); if hum then hum.JumpPower = val end end })
-PlayerSection:Toggle({ Title = "Anti-AFK", Default = State.AntiAFK, Callback = function(v) State.AntiAFK = v end })
-
-local SpoofIdSec = SpooferTab:Section({ Title = "Identity, Avatar & Verified" })
-SpoofIdSec:Toggle({ Title = "Spoof Username & ID", Default = State.SpoofUsername, Callback = function(v) State.SpoofUsername = v; applyClientIdentitySync() end })
-SpoofIdSec:Input({ Title = "Spoof Username", Value = State.SpoofName, Callback = function(v) if v and #v > 0 then State.SpoofName = v; applyClientIdentitySync() end end })
-SpoofIdSec:Input({ Title = "Spoof DisplayName", Value = State.SpoofDisplayName, Callback = function(v) if v then State.SpoofDisplayName = v; applyClientIdentitySync() end end })
-SpoofIdSec:Input({ Title = "Spoof UserId", Value = tostring(State.SpoofUserId), Callback = function(v) local n = tonumber(v); if n then State.SpoofUserId = n end end })
-SpoofIdSec:Toggle({ Title = "Spoof Verified Badge", Default = State.SpoofVerified, Callback = function(v) State.SpoofVerified = v; applyClientIdentitySync() end })
-SpoofIdSec:Toggle({ Title = "Spoof Avatar Appearance", Default = State.SpoofAvatar, Callback = function(v) State.SpoofAvatar = v; if v then applyLocalAvatarSpoof(LocalPlayer.Character) end end })
-SpoofIdSec:Input({ Title = "Avatar Source UserId", Value = tostring(State.AvatarUserId), Callback = function(v) local n = tonumber(v); if n and n > 0 then State.AvatarUserId = n; if State.SpoofAvatar then applyLocalAvatarSpoof(LocalPlayer.Character) end end end })
-
-local SpoofNetSec = SpooferTab:Section({ Title = "Anti-Cheat Bypass, HWID & Ping" })
-SpoofNetSec:Toggle({ Title = "Spoof Humanoid Speed/Jump Reads", Default = State.SpoofHumanoidStats, Callback = function(v) State.SpoofHumanoidStats = v end })
-SpoofNetSec:Toggle({ Title = "Block Kick & Telemetry Remotes", Default = State.BlockTelemetryRemotes, Callback = function(v) State.BlockTelemetryRemotes = v end })
-SpoofNetSec:Toggle({ Title = "Spoof Hardware IDs", Default = State.SpoofHardware, Callback = function(v) State.SpoofHardware = v end })
-SpoofNetSec:Toggle({ Title = "Spoof Ping", Default = State.SpoofPing, Callback = function(v) State.SpoofPing = v end })
-SpoofNetSec:Slider({ Title = "Target Ping (ms)", Step = 1, Value = { Min = 1, Max = 250, Default = State.TargetPingMs }, Callback = function(v) State.TargetPingMs = typeof(v) == "table" and (v.Value or v.Default or State.TargetPingMs) or v end })
-
-local MiscSection = MiscTab:Section({ Title = "Config, Server & Panic Killswitch" })
-MiscSection:Button({ Title = "Save Config", Callback = saveConfig })
-MiscSection:Button({ Title = "Load Config", Callback = function() loadConfig(); applyCharacterStats(LocalPlayer.Character); setFullbright(State.Fullbright); applyClientIdentitySync() end })
-MiscSection:Dropdown({ Title = "Panic Killswitch Key", Values = { "RightShift", "LeftAlt", "F8", "End" }, Value = State.PanicKeyName, Callback = function(v) State.PanicKeyName = v end })
-MiscSection:Button({ Title = "Rejoin Server", Callback = rejoinServer })
-MiscSection:Button({ Title = "Server Hop", Callback = serverHop })
-MiscSection:Button({ Title = "Panic / Unload Script", Callback = panicUnload })
-
-pcall(function()
-	if Window and typeof(Window.SelectTab) == "function" then
-		Window:SelectTab(1)
-	end
-end)
+local VisualSection = VisualTab:Section({ Title = "ESP, Stats HUD & Fullbright" })
+V
