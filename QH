@@ -1,5 +1,3 @@
--- language: Luau, file: Qwant_Hub_Beta.lua, target: executor (Delta)
-
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
